@@ -1,7 +1,26 @@
-# Migration notes for next
+# Migrating to arch-v2 (v0.0.x)
 
-The `next` branch adds Vault-cell session storage and `client.ConfigFromAccount`. Existing public `session.Telethon`, `ParseTelethon`, `StoreTelethon`, and `LoadTelethon` names remain available without behavioral removal. They are compatibility helpers for a single imported session; new code should prefer `session.Account`, `session.Store`, `SaveFile`, and `LoadFile` when it needs multiple accounts, active-cell selection, record authentication, rotation, and update state.
+Status: draft (stage 2). Public API is allowed to break; this file will
+track every break once consumers are ported.
 
-The public MTProto aliases remain stable. `EncryptedSession.Exchange` now retains non-result service messages until it receives the matching `rpc_result`, or reports its bounded failure. This is a behavior correction, not an API rename.
+## For consumers
 
-The `next` branch is not a tagged production release. Applications must not move to it without their own validation and migration review.
+- `telegram/typed/...` packages will **not exist** after stage 5. Code
+  importing `typed.Value`, `typed/auth`, `typed/users`, … must switch to
+  `tlpack` dynamic objects or `views`.
+- Constructing requests by hand: use `tlpack` builder helpers or, for the
+  common calls, the `views.*` constructors (MessageSendText, UsersGetUsers,
+  …) which replace the hand-coded call sites found in Stage 0.
+- Event handling: a single `runtime.Event` replaces per-kind structs that
+  reach into generated types; fields via methods (lazy).
+- `typed.Registry`, `typed.NewRegistry`, `typed.Limits` are replaced by the
+  atomic registry inside `schema` and `tlpack.Limits`.
+
+## Internal
+
+- Generated tables deleted; `tlgen` retained only for (a) optional user view
+  generation and (b) schema integrity verification.
+- `botapi`: dynamic Bot API calls (snake_case/camelCase as today), result
+  objects stay dynamic; generated catalog replaced by schema-derived plans
+  at load time.
+- `cmd/tlgen`, `cmd/botapigen` keep working against snapshots.

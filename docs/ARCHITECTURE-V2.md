@@ -87,3 +87,80 @@ Wall time includes no test execution.
 
 No stage merges to `main`; no tags; live tests stop at 20 messages per run and
 stay in the owner's private chats.
+
+## Target design (stage 2)
+
+### Package layout (new)
+
+```
+schema/    snapshot loader + integrity + rollback + atomic registry swap (keep, simplify)
+tlpack/    dynamic core — plans & Object (replaces committed generated wire types)
+views/     hand-written thin typed views over dynamic objects (only what consumers use)
+runtime/   events, dispatch, FSM (adapted; wire object now dynamic)
+botapi/    object model = dynamic too (kinds/fields from Bot API JSON), catalog optional
+```
+
+`tl/` keeps existing low-level encode/decode primitives where sane; the wire
+plan compiler and Object live under `tlpack/` (working name) so consumers can
+migrate package-by-package.
+
+### Dynamic core (sketch)
+
+- `type Plan struct{ ... }` — compiled once per constructor/method at load:
+  field ops (int32/64, int128, int256, bytes, string, true-bool via flags,
+  vector of planRef, nested boxed union (constructor id switch), nested bare),
+  each op carries (kind, byteLength, planIndex, flagBit). No reflection, no
+  generated Go source: plain tables + a decode loop over the op slice.
+- `type Object struct { plan int32; fields []Value; ... }` — scalars inline
+  (int64-tagged), strings/bytes borrowed from the input buffer (valid until
+  the source slice is mutated; explicit `Copy` for retention), vectors as
+  `[]Value`, unknown constructors as `Object{plan: -1}` holding raw bytes —
+  survives re-encoding unchanged.
+- Limits at decode: `maxDepth` (64), `maxBytes`/`maxString`/`maxVectorCount`
+  checked **before** allocation; violating a limit aborts the decode with a
+  typed error, never an out-of-memory panic.
+- Registry swap: `atomic.Pointer[Registry]`; plans are immutable after build.
+- Flags: `flags`/`flags2` bits mark present fields; `true` flags decode to a
+  sentinel boolean without reading bytes.
+- Boxed vs bare: boxed objects write/read the 4-byte constructor id first;
+  bare (results wrapped in initConnection/invokeWithLayer etc.) skip it.
+- CRC32 id check: at load, every constructor/method name+id pair is
+  recomputed from the schema text and matched against the embedded snapshot;
+  mismatch = snapshot corrupt → rollback to pinned bundle or refuse startup.
+
+### Views (sketch)
+
+Thin, hand-written: `type Message struct{ o *tlpack.Object }` with an index
+resolved once from the plan (`Interruptible`); fields fetched lazily by
+index on first use, cached; zero copying of the wire buffer. Views exist
+only for: Message, Peer (user/chat/channel), User, Chat, Channel, Dialog,
+Media/Document/Photo, Update* family, RPC errors. Everything else stays
+dynamic-by-name. Optional command `gtg gen views` emits user-project views,
+never committed to GTG.
+
+### Events (sketch)
+
+One struct `Event` carrying the normalized update: `Kind` (msg/edit/cb/poll/
+member/inline/update), `Source` (bot|mt), the original dynamic object
+(borrowed), and helpers (`.Text()`, `.SenderID()`, `.ChatID()`,
+`.Media()`, `.ReplyTo()`, …) resolved once, lazily, per construction. No
+per-kind classes; dispatch keys off `Kind`.
+
+### Ownership rules
+
+Decoded bytes/strings are borrowed from the caller-provided buffer by
+default; `Copy` detaches. Encoders never retain references. Views never
+copy; `Event.Raw` is valid as long as the owning buffer lives — documented.
+
+### Deletion set (stage 5, not before green tests of all consumers)
+
+`telegram/typed/*` (40 packages), `telegram/types_generated.go`,
+`telegram/typed_test/`, `internal/tlgen/types_generated.go`,
+`internal/tlgen/registry_generated.go`, `botapi/catalog_generated.go`
+(only if superseded by dynamic path; otherwise the catalog stays as a
+hand-maintained table or is replaced by runtime schema compilation).
+
+### Performance stance
+
+Optimization work is explicitly out of scope for this migration (owner
+directive); correctness, payload size and buildability are the metrics.
