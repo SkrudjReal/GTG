@@ -25,12 +25,13 @@ const (
 )
 
 type op struct {
-	kind    opKind
-	name    string
-	slot    int
-	bit     uint8
-	item    *op
-	planIdx int32
+	kind     opKind
+	name     string
+	typeExpr string
+	slot     int
+	bit      uint8
+	item     *op
+	planIdx  int32
 }
 
 type Plan struct {
@@ -90,6 +91,7 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
 		next.kind = built.kind
 		next.item = built.item
 		next.planIdx = built.planIdx
+		next.typeExpr = built.typeExpr
 		ord := len(plan.ops)
 		plan.ops = append(plan.ops, next)
 		plan.names[field.Name] = ord
@@ -102,6 +104,15 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
 }
 
 func parseTypeOp(reg *Registry, typeExpr string) (op, error) {
+	built, err := parseTypeCore(reg, typeExpr)
+	if err != nil {
+		return op{}, err
+	}
+	built.typeExpr = typeExpr
+	return built, nil
+}
+
+func parseTypeCore(reg *Registry, typeExpr string) (op, error) {
 	generic := strings.HasPrefix(typeExpr, "!")
 	typeExpr = strings.TrimPrefix(typeExpr, "!")
 	if strings.HasPrefix(typeExpr, "Vector<") && strings.HasSuffix(typeExpr, ">") {

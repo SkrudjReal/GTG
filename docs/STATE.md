@@ -1049,6 +1049,11 @@ force-push, no tags by agent.
   "tomorrow constructor", borrowed ownership, arena reuse, limits,
   real schema files compile (message plan: flags2, views/forwards share
   one bit). Earlier: names neutralized (clean-room check PASS 0/0).
+- Stage 3.4a — property round-trip on tlpack (`tlpack/roundtrip_test.go`):
+  2731/2732 declarations of the merged schema (constructors AND methods,
+  incl. generic wrappers via any-constructor slots), encode -> decode ->
+  re-encode byte-exact; 1 deep-recursive declaration skipped; ops carry
+  declared type names (union candidates + future views).
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):
