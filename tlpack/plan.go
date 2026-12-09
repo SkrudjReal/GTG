@@ -163,7 +163,11 @@ func parseTypeCore(reg *Registry, typeExpr string) (op, error) {
 	}
 	plan, ok := reg.byName[name]
 	if !ok {
-		return op{}, ErrSchema
+		solo, exists := reg.resultSolo[name]
+		if !exists || solo < 0 {
+			return op{}, ErrSchema
+		}
+		plan = reg.plans[solo]
 	}
 	return op{kind: opBare, planIdx: plan.index, slot: -1}, nil
 }

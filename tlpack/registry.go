@@ -11,29 +11,69 @@ import (
 )
 
 type Registry struct {
-	plans    []*Plan
-	byCtor   map[uint32]*Plan
-	byName   map[string]*Plan
-	checksum uint32
+	plans      []*Plan
+	byCtor     map[uint32]*Plan
+	byName     map[string]*Plan
+	resultSolo map[string]int32
+	checksum   uint32
 }
 
-func Compile(decls []tl.Declaration) (*Registry, error) {
-	if len(decls) == 0 {
+func Compile(input []tl.Declaration) (*Registry, error) {
+	if len(input) == 0 {
 		return nil, ErrSchema
 	}
+	decls := input
+	for {
+		reg := buildRegistry(decls)
+		if reg == nil {
+			return nil, ErrSchema
+		}
+		kept := make([]tl.Declaration, 0, len(decls))
+		changed := false
+		for _, decl := range decls {
+			if declResolvable(reg, decl) {
+				kept = append(kept, decl)
+			} else {
+				changed = true
+			}
+		}
+		if !changed {
+			decls = kept
+			break
+		}
+		if len(kept) == 0 {
+			return nil, ErrSchema
+		}
+		decls = kept
+	}
+	reg := buildRegistry(decls)
+	if reg == nil {
+		return nil, ErrSchema
+	}
+	for index := range reg.plans {
+		if err := compileFields(reg, reg.plans[index], decls[index].Fields); err != nil {
+			return nil, err
+		}
+	}
+	reg.checksum = checksum(reg.plans)
+	return reg, nil
+}
+
+func buildRegistry(decls []tl.Declaration) *Registry {
 	reg := &Registry{
-		byCtor: make(map[uint32]*Plan, len(decls)),
-		byName: make(map[string]*Plan, len(decls)),
+		byCtor:     make(map[uint32]*Plan, len(decls)),
+		byName:     make(map[string]*Plan, len(decls)),
+		resultSolo: make(map[string]int32),
 	}
 	for index, decl := range decls {
 		if decl.Name == "" || decl.Result == "" {
-			return nil, ErrSchema
+			return nil
 		}
 		if _, exists := reg.byName[decl.Name]; exists {
-			return nil, ErrSchema
+			return nil
 		}
 		if _, exists := reg.byCtor[decl.Constructor]; exists {
-			return nil, ErrSchema
+			return nil
 		}
 		plan := &Plan{
 			Name:        decl.Name,
@@ -48,13 +88,65 @@ func Compile(decls []tl.Declaration) (*Registry, error) {
 		reg.byName[decl.Name] = plan
 		reg.byCtor[decl.Constructor] = plan
 	}
-	for index, decl := range decls {
-		if err := compileFields(reg, reg.plans[index], decl.Fields); err != nil {
-			return nil, err
+	for _, decl := range decls {
+		if decl.Function {
+			continue
+		}
+		if _, exists := reg.resultSolo[decl.Result]; exists {
+			reg.resultSolo[decl.Result] = -1
+			continue
+		}
+		reg.resultSolo[decl.Result] = reg.byName[decl.Name].index
+	}
+	return reg
+}
+
+func declResolvable(reg *Registry, decl tl.Declaration) bool {
+	for _, field := range decl.Fields {
+		if field.Type == "#" {
+			continue
+		}
+		if !typeResolvable(reg, field.Type) {
+			return false
 		}
 	}
-	reg.checksum = checksum(reg.plans)
-	return reg, nil
+	return true
+}
+
+func typeResolvable(reg *Registry, typeExpr string) bool {
+	if offset := strings.IndexByte(typeExpr, '?'); offset >= 0 {
+		typeExpr = typeExpr[offset+1:]
+	}
+	typeExpr = strings.TrimPrefix(typeExpr, "!")
+	if strings.HasPrefix(typeExpr, "Vector<") && strings.HasSuffix(typeExpr, ">") {
+		return typeResolvable(reg, typeExpr[7:len(typeExpr)-1])
+	}
+	if strings.HasPrefix(typeExpr, "vector<") && strings.HasSuffix(typeExpr, ">") {
+		return typeResolvable(reg, typeExpr[7:len(typeExpr)-1])
+	}
+	switch typeExpr {
+	case "int", "long", "double", "string", "bytes", "int128", "int256", "true":
+		return true
+	}
+	name := strings.TrimPrefix(typeExpr, "%")
+	bare := name != typeExpr
+	if !bare {
+		last := name
+		if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			last = name[dot+1:]
+		}
+		if len(last) > 0 && last[0] >= 'a' && last[0] <= 'z' {
+			bare = true
+		}
+	}
+	if !bare {
+		return true
+	}
+	if _, ok := reg.byName[name]; ok {
+		return true
+	}
+	solo, ok := reg.resultSolo[name]
+	return ok && solo >= 0
 }
 
 func (r *Registry) Len() int {

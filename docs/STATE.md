@@ -1054,6 +1054,17 @@ force-push, no tags by agent.
   incl. generic wrappers via any-constructor slots), encode -> decode ->
   re-encode byte-exact; 1 deep-recursive declaration skipped; ops carry
   declared type names (union candidates + future views).
+- Stage 3.4b — differential vs main oracle via git worktree (main
+  294f744, detached): `scripts/oracle-dump` generates golden encodings
+  from the old implementation; `tlpack/differential_test.go` (env
+  GTG_ORACLE_GOLDEN) — 2653/2653 entries byte-identical + round-trip.
+  4 decls with bare refs skipped by the generator (old code never
+  exercised bare forms: containers parsed manually; wire format of bare
+  vectors verified against the live container parser — count follows
+  the constructor directly). Registry compile now drops declarations
+  with unresolvable bare refs (e.g. `%Message` ambiguous union) — their
+  constructors stay unknown per policy; generic slots accept any
+  constructor. Golden not committed (1.4 MB, regenerate via worktree).
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):
