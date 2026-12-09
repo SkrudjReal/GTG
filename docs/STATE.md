@@ -1036,3 +1036,34 @@ force-push, no tags by agent.
   vs main oracle via worktree, fuzz/race/goleak).
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
+- CONTINUATION POINT (end of run 2026-12-09, context exhausted):
+  Owner decisions 2026-12-09: (1) tests ARE to be cleaned out of the
+  library tree in the end (binaries/fixtures/generated checks must not
+  be committed; do a dedicated cleanup pass AFTER stages 5-7; reference
+  archive lives in private/, outside git). (2) «charged transport» =
+  adapt the idea of parallel file transfer (N parallel authorized
+  connections, stride chunks, export/import authorization to file DC)
+  under OUR OWN name, with NO GoyGram/foreign names anywhere in the
+  repo (working names: turbo lanes / own variant). (3) scope is the
+  agent's call; dynamic schema (constructors self-describing, no lib
+  update) is the model to match.
+  Next steps of stage 3, in order: (a) private notes on unknown-box
+  isolation semantics in a dynamic decoder (fact: a nested unknown box
+  has no wire framing; ideas read in private/goygram-src, code to be
+  REWRITTEN clean-room); (b) new package `tlpack`: Plan[] direct-index
+  tables (union ordinals), Object {Constructor, Values}, borrowed
+  string/bytes, limits (maxDepth<=64), schema CRC32, boxed/bare,
+  int128/int256, true-flags, shared flag bits all-or-nothing (port of
+  the tl/codec.go fix), unknown-without-loss (top-level always; nested:
+  isolate by trial length + remainder validation); (c) differential
+  tests vs oracle: git worktree /home/user/gtg/oracle-main (main
+  294f744, do NOT touch); (d) fuzz-smoke <=60 s, race, goleak;
+  (e) stage 4 client migration (botapi->tlpack, mtproto codec tables,
+  transports+session on Object); (f) stage 5 consumers, then the test
+  cleanup pass; (g) stage 6 schema-update off the network; (h) stage 7
+  before/after table.
+  Known defect of legacy `tl/codec.go` (do not patch legacy; handle in
+  tlpack): nested Unknown.Data = data[pos-4:] grabs to end of buffer,
+  duplicating following fields on re-encode.
+  Forbidden: touch `main`; force-push; tags; commit private/ or creds;
+  GoyGram/charged names in code or repo.
