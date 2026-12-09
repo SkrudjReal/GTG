@@ -1076,6 +1076,11 @@ force-push, no tags by agent.
   main oracle, fuzz/race/goleak green. Next: stage 4 views + consumer
   migration (botapi/mtproto/runtime/session/files), then 4T turbo
   lanes, 5 delete generated code, 6 chores, 7 final cleanup + report.
+- Stage 4.1a — package `views`: thin lazy accessors over tlpack.Object
+  (Message, MessageMedia, Document, Photo, Peer incl. from-message
+  variants, User, Chat, Channel as narrowing of Chat union per modern
+  layers, Update dispatcher with typed projections, Dialog, RPC Error;
+  borrowed access via Get/Value; tests green on real schema snapshots).
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):
