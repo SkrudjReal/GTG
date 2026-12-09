@@ -1000,3 +1000,39 @@ Owner directive: «удаляй все ветки — оставляй толь�
   on GitHub dangling objects (limited retention) until GC server-side.
 - GTG-bench received the same treatment (single squashed commit,
   prototype version `0.0.1-dev`, only `main` on origin).
+
+## arch-v2 — Architecture v2 (dynamic-first, clean-room) — 2026-12-09
+
+Directive 2026-12-09: rebuild GTG «dynamics first» in the spirit of
+GoyGram (clean-room; no code/structure/names/text copied), 7 stages,
+`arch-v2` branch only in GTG and GTG-bench; `main` untouched; no
+force-push, no tags by agent.
+
+- Stage 0 — «before» table in `docs/ARCHITECTURE-V2.md`: 297,182 Go
+  lines (255,222 generated / 28,870 hand / 13,090 tests); 83 packages
+  (42 generated); tree 12.00 MiB / 12,579,356 B / 388 files; `.git`
+  1.9 MB; cold build `-p 1` wall 596.8 s; peak ≈902.6 MiB (2 GB limit).
+  Commit 56737b5, pushed to `arch-v2` in both repos.
+- Stage 1 — clean-room conspectus `SPEC2.md` (private, outside repo,
+  NOT committed); `scripts/clean-room-check.sh` (local-only): PASS,
+  0 non-allowlisted collisions (allowlist: built-in TL/schema/RPC
+  facts + 510 reviewed private tokens); `READ-LOG.md` documents sources.
+  Caveat: reviewed allowlist is not a proof of clean-room. Commits c5469a9,
+  28e2ba6. Stage 2 done BEFORE stage 1 (deviation; reported).
+- Stage 2 — target design in `docs/ARCHITECTURE-V2.md` +
+  `docs/MIGRATION.md`: dynamic core Plan/Object (maxDepth 64 limits,
+  CRC32, boxed/bare, no reflect on hot path, no codegen), atomic.Pointer
+  registry swap, hand-written views, single `Event`, deletion set,
+  optimization out of scope. Commit 63225df (unpushed until stages
+  land together).
+- Stage 3 (progress) — embedded round-trip property test
+  `schema/roundtrip_property_test.go` over the merged MTProto+layer237
+  overlay schema: 1820 usable declarations, 3488 encode→decode→
+  re-encode round-trips, unknowns=0. `tl/codec.go` encode fix:
+  multi-member fields sharing one flag bit (e.g. views/forwards) must
+  now encode as a group or fail loudly instead of setting the bit
+  partially. Full `go build ./...` + `go test ./... -p 1` green.
+  Stage 3 continues (plan compiler, unknown-without-loss, differential
+  vs main oracle via worktree, fuzz/race/goleak).
+- Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
+  force-push forbidden; agent creates no tags.

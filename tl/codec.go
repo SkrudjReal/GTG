@@ -137,6 +137,42 @@ func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[
 			flags[field.Name] = 0
 		}
 	}
+	type flagGroup struct {
+		word string
+		bit  int
+	}
+	presence := func(field Field) bool {
+		if bareType(field.Type) == "true" {
+			return boolean(fields[field.Name])
+		}
+		_, ok := fields[field.Name]
+		return ok
+	}
+	groups := make(map[flagGroup][]Field, len(declaration.Fields))
+	for _, field := range declaration.Fields {
+		if field.Flag < 0 {
+			continue
+		}
+		word := optionalFlagName(field.Type)
+		group := flagGroup{word, field.Flag}
+		groups[group] = append(groups[group], field)
+	}
+	for _, members := range groups {
+		if len(members) < 2 {
+			continue
+		}
+		count := 0
+		for _, field := range members {
+			if presence(field) {
+				count++
+			}
+		}
+		if count != 0 && count != len(members) {
+			// multiple members share one flag bit (e.g. views/forwards):
+			// a partial group is not representable on the wire
+			return ErrCodec
+		}
+	}
 	for _, field := range declaration.Fields {
 		if field.Flag < 0 {
 			continue
@@ -146,9 +182,12 @@ func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[
 		if !ok {
 			return ErrCodec
 		}
-		_, present := fields[field.Name]
-		if bareType(field.Type) == "true" {
-			present = boolean(fields[field.Name])
+		present := presence(field)
+		for _, member := range groups[flagGroup{flagName, field.Flag}] {
+			if !presence(member) {
+				present = false
+				break
+			}
 		}
 		if present {
 			current |= 1 << field.Flag
