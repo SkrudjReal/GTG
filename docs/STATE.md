@@ -1065,6 +1065,17 @@ force-push, no tags by agent.
   with unresolvable bare refs (e.g. `%Message` ambiguous union) — their
   constructors stay unknown per policy; generic slots accept any
   constructor. Golden not committed (1.4 MB, regenerate via worktree).
+- Stage 3.4c — fuzz-smoke (FuzzDecode mini+real schema, FuzzCompile,
+  existing FuzzParse) 48 s total, no crashes; race on targeted packages
+  (tlpack+tl) green incl. concurrent registry swap; goleak (test-only
+  dep go.uber.org/goleak v1.3.0) green. NOTE: full -race build of the
+  schema package exceeds sandbox memory (2 GB, no swap) — serialized
+  GOMAXPROCS=1 workaround used; re-check on bigger runner in CI.
+- STAGE 3 COMPLETE (3.1-3.4): dynamic core, plans, Object, unknown
+  policy, registry swap, property 2731/2732, differential 2653/2653 vs
+  main oracle, fuzz/race/goleak green. Next: stage 4 views + consumer
+  migration (botapi/mtproto/runtime/session/files), then 4T turbo
+  lanes, 5 delete generated code, 6 chores, 7 final cleanup + report.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):

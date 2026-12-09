@@ -188,7 +188,7 @@ func (g *gen) value(item *op, depth int) (Value, bool) {
 	return Value{}, false
 }
 
-func loadRegistry(t *testing.T, paths ...string) *Registry {
+func loadRegistry(t testing.TB, paths ...string) *Registry {
 	t.Helper()
 	seenCtor := map[uint32]bool{}
 	seenName := map[string]bool{}
