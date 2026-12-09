@@ -1,0 +1,43 @@
+package client
+
+import (
+	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/tl"
+)
+
+func (x *Client) schemaNow() *tl.Schema {
+	if x == nil {
+		return tlgen.Schema()
+	}
+	if value := x.schema.Load(); value != nil {
+		return value
+	}
+	return tlgen.Schema()
+}
+
+func (x *Client) ActiveSchema() *tl.Schema {
+	return x.schemaNow()
+}
+
+func (x *Client) ActiveLayer() int {
+	if x == nil {
+		return tlgen.Layer
+	}
+	layer := int(x.layer.Load())
+	if layer <= 0 {
+		return tlgen.Layer
+	}
+	return layer
+}
+
+func (x *Client) SetSchema(value *tl.Schema, layer int) error {
+	if x == nil || value == nil || layer <= 0 {
+		return ErrRPC
+	}
+	x.schema.Store(value)
+	x.layer.Store(int32(layer))
+	x.mu.Lock()
+	x.initialized = false
+	x.mu.Unlock()
+	return nil
+}

@@ -1,0 +1,21 @@
+fuzz: elapsed: 19s, gathering baseline coverage: 0/105 completed
+fuzz: elapsed: 19s, gathering baseline coverage: 105/105 completed, now fuzzing with 2 workers
+fuzz: elapsed: 22s, execs: 204287 (68088/sec), new interesting: 0 (total: 105)
+fuzz: elapsed: 25s, execs: 419525 (71727/sec), new interesting: 1 (total: 106)
+fuzz: elapsed: 28s, execs: 639053 (73180/sec), new interesting: 2 (total: 107)
+fuzz: elapsed: 31s, execs: 845044 (68680/sec), new interesting: 2 (total: 107)
+fuzz: elapsed: 34s, execs: 1059946 (71633/sec), new interesting: 2 (total: 107)
+fuzz: elapsed: 37s, execs: 1201261 (47100/sec), new interesting: 2 (total: 107)
+fuzz: elapsed: 40s, execs: 1291566 (30092/sec), new interesting: 2 (total: 107)
+fuzz: elapsed: 43s, execs: 1391380 (33285/sec), new interesting: 3 (total: 108)
+fuzz: elapsed: 46s, execs: 1764300 (124289/sec), new interesting: 3 (total: 108)
+fuzz: elapsed: 49s, execs: 1986975 (74239/sec), new interesting: 4 (total: 109)
+fuzz: elapsed: 52s, execs: 2212347 (75107/sec), new interesting: 5 (total: 110)
+fuzz: elapsed: 55s, execs: 2432307 (73337/sec), new interesting: 5 (total: 110)
+fuzz: elapsed: 58s, execs: 2630384 (66014/sec), new interesting: 5 (total: 110)
+fuzz: elapsed: 1m1s, execs: 2842691 (70761/sec), new interesting: 6 (total: 111)
+fuzz: elapsed: 1m4s, execs: 3061518 (72942/sec), new interesting: 6 (total: 111)
+fuzz: elapsed: 1m5s, execs: 3061518 (0/sec), new interesting: 6 (total: 111)
+PASS
+ok  	github.com/i-execute/GTG/internal/tlparse	64.690s
+parse_exit=0

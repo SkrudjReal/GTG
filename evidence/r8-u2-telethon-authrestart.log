@@ -1,0 +1,4 @@
+2026-12-05T~11:22:00+03:00 Telethon 1.46.0 SendCodeRequest (layer 233), sequential, non-concurrent with GTG:
+AuthRestartError: Restart the authorization process (caused by SendCodeRequest)
+retry: session rejected ("Please enter your phone" prompt) -> UNAUTHORIZED on connect
+Note: no login code was issued in either attempt (no budget units consumed).

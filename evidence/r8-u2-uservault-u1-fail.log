@@ -1,0 +1,7 @@
+2026-12-05T~11:25:00+03:00 gtg-live -steps U1 -user-vault ~/.gtg/user-vault.bin
+U1 connect PASS 8ms auth key restored, no handshake
+U1 getSelf FAIL 586ms gtg: RPC response rejected
+== SUMMARY ==
+U1 FAIL
+(second step) ./gtg-live -steps U1 -user-vault ~/.gtg/login-vault.bin -> 401 AUTH_KEY_UNREGISTERED on account.getAuthorizations
+python3 Telethon(StringSession(original)) GET_ME -> UNAUTHORIZED (session not accepted)

@@ -1,0 +1,21 @@
+fuzz: elapsed: 8s, gathering baseline coverage: 0/136 completed
+fuzz: elapsed: 8s, gathering baseline coverage: 136/136 completed, now fuzzing with 2 workers
+fuzz: elapsed: 11s, execs: 228136 (76045/sec), new interesting: 0 (total: 136)
+fuzz: elapsed: 14s, execs: 438575 (70132/sec), new interesting: 0 (total: 136)
+fuzz: elapsed: 17s, execs: 633940 (65118/sec), new interesting: 2 (total: 138)
+fuzz: elapsed: 20s, execs: 876418 (80742/sec), new interesting: 2 (total: 138)
+fuzz: elapsed: 23s, execs: 1109752 (77855/sec), new interesting: 3 (total: 139)
+fuzz: elapsed: 26s, execs: 1366799 (85680/sec), new interesting: 3 (total: 139)
+fuzz: elapsed: 29s, execs: 1585661 (72954/sec), new interesting: 3 (total: 139)
+fuzz: elapsed: 32s, execs: 1826546 (80311/sec), new interesting: 3 (total: 139)
+fuzz: elapsed: 35s, execs: 2042263 (71894/sec), new interesting: 3 (total: 139)
+fuzz: elapsed: 38s, execs: 2251302 (69679/sec), new interesting: 3 (total: 139)
+fuzz: elapsed: 41s, execs: 2511864 (86766/sec), new interesting: 3 (total: 139)
+fuzz: elapsed: 44s, execs: 2738047 (75482/sec), new interesting: 4 (total: 140)
+fuzz: elapsed: 47s, execs: 2976703 (79461/sec), new interesting: 4 (total: 140)
+fuzz: elapsed: 50s, execs: 3210575 (78052/sec), new interesting: 4 (total: 140)
+fuzz: elapsed: 53s, execs: 3446111 (78518/sec), new interesting: 4 (total: 140)
+fuzz: elapsed: 53s, execs: 3446111 (0/sec), new interesting: 4 (total: 140)
+PASS
+ok  	github.com/i-execute/GTG/tl	52.845s
+dyn_exit=0
