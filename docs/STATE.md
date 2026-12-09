@@ -1081,6 +1081,15 @@ force-push, no tags by agent.
   variants, User, Chat, Channel as narrowing of Chat union per modern
   layers, Update dispatcher with typed projections, Dialog, RPC Error;
   borrowed access via Get/Value; tests green on real schema snapshots).
+- Stage 4.2 slice A — client gains native dynamic RPC path alongside the
+  legacy one: `client/object.go` (InvokeObject -> ObjectResult with
+  object/list/unknown, rpc_error via parseRPCError, gzip_packed, request
+  field validation), registry slot defaulting to compiled legacy schema
+  declarations with atomic swap wired into SetSchema (layer change hot
+  swaps the registry); `tlpack/result.go` DecodeResult (vector results,
+  plain, unknown). Tests green (tlpack, client incl. e2e fake, views).
+  Next: migrate updates -> auth -> api -> runtime onto InvokeObject +
+  views, then delete typed paths; optional `gtg gen views` deferred.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):

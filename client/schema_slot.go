@@ -3,6 +3,7 @@ package client
 import (
 	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 func (x *Client) schemaNow() *tl.Schema {
@@ -36,6 +37,9 @@ func (x *Client) SetSchema(value *tl.Schema, layer int) error {
 	}
 	x.schema.Store(value)
 	x.layer.Store(int32(layer))
+	if reg, err := tlpack.Compile(value.Declarations()); err == nil {
+		tlpack.Set(reg)
+	}
 	x.mu.Lock()
 	x.initialized = false
 	x.mu.Unlock()
