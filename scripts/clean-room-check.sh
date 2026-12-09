@@ -1,15 +1,16 @@
 #!/bin/sh
 # Local-only clean-room sanity check. NOT for CI. NOT to be run in networked CI.
-# Compares identifiers and string literals found in a local GoyGram checkout
+# Compares identifiers and string literals found in a local reference checkout
 # against the GTG tree. The allowlist holds facts about Telegram (schema TL
 # names/methods, Bot API spec keys and values) and the Go language. Anything
 # else that collides is printed and fails the check.
 #
-# Usage: GOYGRAM_PATH=/path/to/goygram-checkout sh scripts/clean-room-check.sh
+# Usage: REFERENCE_PATH=/path/to/reference-checkout sh scripts/clean-room-check.sh
 set -eu
-GY=${GOYGRAM_PATH:-/home/user/private/goygram-src}
+GY=${REFERENCE_PATH:-}
+[ -n "$GY" ] || { echo "REFERENCE_PATH required" >&2; exit 2; }
 ROOT=$(git rev-parse --show-toplevel)
-[ -d "$GY" ] || { echo "clean-room-check: set GOYGRAM_PATH to a GoyGram source checkout" >&2; exit 2; }
+[ -d "$GY" ] || { echo "clean-room-check: set REFERENCE_PATH to a reference source checkout" >&2; exit 2; }
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 python3 - "$GY" "$ROOT" "$TMP" <<'PY'
@@ -68,7 +69,7 @@ if os.path.exists(spec):
     except Exception:
         pass
 
-EXTRA = os.environ.get('GOYGRAM_ALLOW_EXTRA', '/home/user/private/goygram-allow-reviewed.txt')
+EXTRA = os.environ.get('REFERENCE_ALLOW_EXTRA', '/home/user/private/reference-allow-reviewed.txt')
 extra = 0
 if os.path.isfile(EXTRA):
     for line in open(EXTRA, encoding='utf-8'):
@@ -105,8 +106,8 @@ def dotted_ok(s):
 hit_ids = sorted(i for i in (gg_ids & our_ids) if i not in allow)
 hit_strs = sorted(s for s in (gg_strs & our_strs) if s not in allow and not dotted_ok(s))
 
-print("goygram sources read: %d files" % files_read)
-print("goygram identifiers: %d, string literals: %d" % (len(gg_ids), len(gg_strs)))
+print("reference sources read: %d files" % files_read)
+print("reference identifiers: %d, string literals: %d" % (len(gg_ids), len(gg_strs)))
 print("allowlist (facts/schema/go): %d" % len(allow))
 print("non-allowlisted identifier collisions: %d" % len(hit_ids))
 for h in hit_ids:

@@ -296,8 +296,8 @@
 
 ## next-r7 stage A0-A2 — конспект, загрузчик tdesktop, валидация и режимы (2026-12-06)
 
-- A0: изучены 5 вопросов о схеме у GoyGram (только схемные разделы), конспект в
-  private/goygram-notes/SPEC.md (вне репо, в архивы не входит); исходники закрыты.
+- A0: изучены 5 вопросов о схеме у референс-фреймворка (только схемные разделы), конспект в
+  private/reference-notes/SPEC.md (вне репо, в архивы не входит); исходники закрыты.
 - A1: schema/desktop.go — загрузка api.tl+mtproto.tl с tdesktop dev (raw + зеркало jsDelivr,
   If-None-Match/304, лимит 8 МиБ, таймауты, атомарный кэш meta.json рядом с вызывающим
   каталогом: слой `// LAYER N`, время, SHA-256, источник primary/mirror, коммит GitHub
@@ -1004,7 +1004,7 @@ Owner directive: «удаляй все ветки — оставляй толь�
 ## arch-v2 — Architecture v2 (dynamic-first, clean-room) — 2026-12-09
 
 Directive 2026-12-09: rebuild GTG «dynamics first» in the spirit of
-GoyGram (clean-room; no code/structure/names/text copied), 7 stages,
+the reference dynamic framework (clean-room; no code/structure/names/text copied), 7 stages,
 `arch-v2` branch only in GTG and GTG-bench; `main` untouched; no
 force-push, no tags by agent.
 
@@ -1040,16 +1040,16 @@ force-push, no tags by agent.
   Owner decisions 2026-12-09: (1) tests ARE to be cleaned out of the
   library tree in the end (binaries/fixtures/generated checks must not
   be committed; do a dedicated cleanup pass AFTER stages 5-7; reference
-  archive lives in private/, outside git). (2) «charged transport» =
+  archive lives in private/, outside git). (2) parallel file transfer (working name: turbo lanes) =
   adapt the idea of parallel file transfer (N parallel authorized
-  connections, stride chunks, export/import authorization to file DC)
-  under OUR OWN name, with NO GoyGram/foreign names anywhere in the
+  connections, interleaved parts, export/import authorization to file DC)
+  under OUR OWN name, with NO third-party/foreign names anywhere in the
   repo (working names: turbo lanes / own variant). (3) scope is the
   agent's call; dynamic schema (constructors self-describing, no lib
   update) is the model to match.
   Next steps of stage 3, in order: (a) private notes on unknown-box
   isolation semantics in a dynamic decoder (fact: a nested unknown box
-  has no wire framing; ideas read in private/goygram-src, code to be
+  has no wire framing; ideas read in private/reference-src, code to be
   REWRITTEN clean-room); (b) new package `tlpack`: Plan[] direct-index
   tables (union ordinals), Object {Constructor, Values}, borrowed
   string/bytes, limits (maxDepth<=64), schema CRC32, boxed/bare,
@@ -1066,4 +1066,4 @@ force-push, no tags by agent.
   tlpack): nested Unknown.Data = data[pos-4:] grabs to end of buffer,
   duplicating following fields on re-encode.
   Forbidden: touch `main`; force-push; tags; commit private/ or creds;
-  GoyGram/charged names in code or repo.
+  third-party project names in code or repo.

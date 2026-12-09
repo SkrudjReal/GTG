@@ -53,14 +53,14 @@ type generator struct {
 	budget  int
 	skipped int
 	built   int
-	reasons map[string]int
+	grounds map[string]int
 }
 
 func (g *generator) fail(reason string) {
-	if g.reasons == nil {
-		g.reasons = map[string]int{}
+	if g.grounds == nil {
+		g.grounds = map[string]int{}
 	}
-	g.reasons[reason]++
+	g.grounds[reason]++
 }
 
 func (g *generator) chance(n int) bool {
@@ -342,7 +342,7 @@ func TestEmbeddedRoundTripAllDeclarations(t *testing.T) {
 			object, ok := gen.buildDeclaration(sch, declaration, 0)
 			if !ok {
 				skipped++
-				for reason, count := range gen.reasons {
+				for reason, count := range gen.grounds {
 					totalReasons[reason] += count
 				}
 				continue
