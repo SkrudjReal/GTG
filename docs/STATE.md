@@ -1034,6 +1034,21 @@ force-push, no tags by agent.
   partially. Full `go build ./...` + `go test ./... -p 1` green.
   Stage 3 continues (plan compiler, unknown-without-loss, differential
   vs main oracle via worktree, fuzz/race/goleak).
+- Stage 3.1-3.3 done — package `tlpack` (dynamic core): plan compiler
+  over accepted schema (direct-index op tables per constructor/method;
+  flags/flags2 with shared bits all-or-nothing; boxed/bare refs by name
+  shape; bare+boxed vectors; int128/256; true flags; generics
+  self-describing; conditional fields with undeclared flag word are
+  dropped, matching the generator), Object (values by plan ordinal,
+  name and dotted-path access, borrowed strings/bytes + Copy), Arena +
+  DecodeInto storage reuse, limits (maxDepth<=64 and friends), unknown
+  policy: top-level Unknown{ID,Raw} lossless, nested -> UnknownError
+  with field path (no trial-length scan), atomic registry swap
+  Set/Current with checksum. Tests green: mini-schema round-trip,
+  shared-bit group all-or-nothing, nested unknown + hot-swap
+  "tomorrow constructor", borrowed ownership, arena reuse, limits,
+  real schema files compile (message plan: flags2, views/forwards share
+  one bit). Earlier: names neutralized (clean-room check PASS 0/0).
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):

@@ -1,0 +1,407 @@
+package tlpack
+
+import (
+	"encoding/binary"
+	"math"
+	"strconv"
+)
+
+const vectorID = 0x1cb5c415
+const rawCap = 64 << 10
+
+type Limits struct {
+	MaxInput  int
+	MaxBytes  int
+	MaxVector int
+	MaxDepth  int
+}
+
+func DefaultLimits() Limits {
+	return Limits{MaxInput: 32 << 20, MaxBytes: 16 << 20, MaxVector: 1 << 20, MaxDepth: 64}
+}
+
+func (l Limits) normalized() (Limits, bool) {
+	if l.MaxInput == 0 && l.MaxBytes == 0 && l.MaxVector == 0 && l.MaxDepth == 0 {
+		return DefaultLimits(), true
+	}
+	if l.MaxInput < 4 || l.MaxBytes < 0 || l.MaxVector < 0 || l.MaxDepth < 1 || l.MaxBytes > l.MaxInput {
+		return Limits{}, false
+	}
+	return l, true
+}
+
+type Arena struct {
+	objects []*Object
+	lists   [][]Value
+	objN    int
+	listN   int
+}
+
+func (a *Arena) Reset() {
+	if a == nil {
+		return
+	}
+	a.objN = 0
+	a.listN = 0
+}
+
+func (a *Arena) object(plan *Plan, size int) *Object {
+	if a.objN == len(a.objects) {
+		a.objects = append(a.objects, &Object{})
+	}
+	obj := a.objects[a.objN]
+	a.objN++
+	obj.plan = plan
+	if cap(obj.values) < size {
+		obj.values = make([]Value, size)
+	} else {
+		obj.values = obj.values[:size]
+		for index := range obj.values {
+			obj.values[index] = Value{}
+		}
+	}
+	return obj
+}
+
+func (a *Arena) list(size int) []Value {
+	if size == 0 {
+		return nil
+	}
+	if a.listN == len(a.lists) {
+		a.lists = append(a.lists, nil)
+	}
+	list := a.lists[a.listN]
+	a.listN++
+	if cap(list) < size {
+		list = make([]Value, size)
+	} else {
+		list = list[:size]
+		for index := range list {
+			list[index] = Value{}
+		}
+	}
+	a.lists[a.listN-1] = list
+	return list
+}
+
+type decoder struct {
+	data   []byte
+	pos    int
+	depth  int
+	limits Limits
+	reg    *Registry
+	arena  *Arena
+	root   []byte
+	path   []string
+}
+
+func Decode(data []byte, limits Limits) (*Object, *Unknown, error) {
+	return DecodeWith(Current(), data, limits)
+}
+
+func DecodeWith(reg *Registry, data []byte, limits Limits) (*Object, *Unknown, error) {
+	if reg == nil {
+		return nil, nil, ErrRegistry
+	}
+	limits, ok := limits.normalized()
+	if !ok || len(data) > limits.MaxInput {
+		return nil, nil, ErrLimit
+	}
+	in := decoder{data: data, limits: limits, reg: reg, arena: &Arena{}, root: data}
+	constructor, err := in.readU32()
+	if err != nil {
+		return nil, nil, err
+	}
+	plan, known := reg.Plan(constructor)
+	if !known {
+		raw := append([]byte(nil), data...)
+		return nil, &Unknown{ID: constructor, Raw: raw}, nil
+	}
+	obj, err := in.decodeObject(plan)
+	if err != nil {
+		return nil, nil, err
+	}
+	if in.remaining() != 0 {
+		return nil, nil, ErrCodec
+	}
+	return obj, nil, nil
+}
+
+func DecodeInto(obj *Object, data []byte, limits Limits, arena *Arena) error {
+	return DecodeIntoWith(Current(), obj, data, limits, arena)
+}
+
+func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, arena *Arena) error {
+	if reg == nil {
+		return ErrRegistry
+	}
+	if obj == nil {
+		return ErrCodec
+	}
+	limits, ok := limits.normalized()
+	if !ok || len(data) > limits.MaxInput {
+		return ErrLimit
+	}
+	if arena == nil {
+		arena = &Arena{}
+	}
+	in := decoder{data: data, limits: limits, reg: reg, arena: arena, root: data}
+	constructor, err := in.readU32()
+	if err != nil {
+		return err
+	}
+	plan, known := reg.Plan(constructor)
+	if !known {
+		return &UnknownError{ID: constructor, Path: []string{}, Raw: bounded(in.root)}
+	}
+	if cap(obj.values) < len(plan.ops) {
+		obj.values = make([]Value, len(plan.ops))
+	} else {
+		obj.values = obj.values[:len(plan.ops)]
+		for index := range obj.values {
+			obj.values[index] = Value{}
+		}
+	}
+	obj.plan = plan
+	if err := in.decodeFields(obj); err != nil {
+		return err
+	}
+	if in.remaining() != 0 {
+		return ErrCodec
+	}
+	return nil
+}
+
+func (d *decoder) remaining() int { return len(d.data) - d.pos }
+
+func (d *decoder) readU32() (uint32, error) {
+	if d.remaining() < 4 {
+		return 0, ErrCodec
+	}
+	value := binary.LittleEndian.Uint32(d.data[d.pos:])
+	d.pos += 4
+	return value, nil
+}
+
+func (d *decoder) readU64() (uint64, error) {
+	if d.remaining() < 8 {
+		return 0, ErrCodec
+	}
+	value := binary.LittleEndian.Uint64(d.data[d.pos:])
+	d.pos += 8
+	return value, nil
+}
+
+func (d *decoder) readFixed(size int) ([]byte, error) {
+	if d.remaining() < size {
+		return nil, ErrCodec
+	}
+	value := d.data[d.pos : d.pos+size]
+	d.pos += size
+	return value, nil
+}
+
+func (d *decoder) readBytes() ([]byte, error) {
+	if d.remaining() < 1 {
+		return nil, ErrCodec
+	}
+	first := int(d.data[d.pos])
+	d.pos++
+	length := first
+	header := 1
+	if first == 254 {
+		if d.remaining() < 3 {
+			return nil, ErrCodec
+		}
+		length = int(d.data[d.pos]) | int(d.data[d.pos+1])<<8 | int(d.data[d.pos+2])<<16
+		d.pos += 3
+		header = 4
+	} else if first == 255 {
+		return nil, ErrCodec
+	}
+	if length > d.limits.MaxBytes {
+		return nil, ErrLimit
+	}
+	if d.remaining() < length {
+		return nil, ErrCodec
+	}
+	value := d.data[d.pos : d.pos+length]
+	d.pos += length
+	padding := (4 - (length+header)&3) & 3
+	if d.remaining() < padding {
+		return nil, ErrCodec
+	}
+	for _, item := range d.data[d.pos : d.pos+padding] {
+		if item != 0 {
+			return nil, ErrCodec
+		}
+	}
+	d.pos += padding
+	return value, nil
+}
+
+func (d *decoder) enter() error {
+	if d.depth >= d.limits.MaxDepth {
+		return ErrLimit
+	}
+	d.depth++
+	return nil
+}
+
+func (d *decoder) leave() { d.depth-- }
+
+func (d *decoder) decodeObject(plan *Plan) (*Object, error) {
+	if err := d.enter(); err != nil {
+		return nil, err
+	}
+	defer d.leave()
+	obj := d.arena.object(plan, len(plan.ops))
+	if err := d.decodeFields(obj); err != nil {
+		return nil, err
+	}
+	return obj, nil
+}
+
+func (d *decoder) decodeFields(obj *Object) error {
+	plan := obj.plan
+	for ord := range plan.ops {
+		next := &plan.ops[ord]
+		if next.slot >= 0 {
+			word := uint32(obj.values[next.slot].i)
+			if word&(1<<next.bit) == 0 {
+				continue
+			}
+		}
+		d.path = append(d.path, next.name)
+		value, err := d.decodeValue(next)
+		d.path = d.path[:len(d.path)-1]
+		if err != nil {
+			return err
+		}
+		obj.values[ord] = value
+	}
+	return nil
+}
+
+func (d *decoder) decodeValue(item *op) (Value, error) {
+	switch item.kind {
+	case opFlags:
+		word, err := d.readU32()
+		if err != nil {
+			return Value{}, err
+		}
+		return VInt32(int32(word)), nil
+	case opInt32:
+		word, err := d.readU32()
+		if err != nil {
+			return Value{}, err
+		}
+		return VInt32(int32(word)), nil
+	case opInt64:
+		word, err := d.readU64()
+		if err != nil {
+			return Value{}, err
+		}
+		return VInt64(int64(word)), nil
+	case opDouble:
+		word, err := d.readU64()
+		if err != nil {
+			return Value{}, err
+		}
+		return VFloat64(math.Float64frombits(word)), nil
+	case opString:
+		raw, err := d.readBytes()
+		if err != nil {
+			return Value{}, err
+		}
+		return BorrowString(raw), nil
+	case opBytes:
+		raw, err := d.readBytes()
+		if err != nil {
+			return Value{}, err
+		}
+		return BorrowBytes(raw), nil
+	case opInt128:
+		raw, err := d.readFixed(16)
+		if err != nil {
+			return Value{}, err
+		}
+		return Value{kind: KindInt128, b: raw, borrowed: true}, nil
+	case opInt256:
+		raw, err := d.readFixed(32)
+		if err != nil {
+			return Value{}, err
+		}
+		return Value{kind: KindInt256, b: raw, borrowed: true}, nil
+	case opTrue:
+		return VTrue(), nil
+	case opBoxed:
+		constructor, err := d.readU32()
+		if err != nil {
+			return Value{}, err
+		}
+		plan, known := d.reg.Plan(constructor)
+		if !known {
+			return Value{}, &UnknownError{ID: constructor, Path: append([]string(nil), d.path...), Raw: bounded(d.root)}
+		}
+		obj, err := d.decodeObject(plan)
+		if err != nil {
+			return Value{}, err
+		}
+		return VObject(obj), nil
+	case opBare:
+		obj, err := d.decodeObject(d.reg.plans[item.planIdx])
+		if err != nil {
+			return Value{}, err
+		}
+		return VObject(obj), nil
+	case opVector:
+		if err := d.enter(); err != nil {
+			return Value{}, err
+		}
+		defer d.leave()
+		constructor, err := d.readU32()
+		if err != nil {
+			return Value{}, err
+		}
+		if constructor != vectorID {
+			return Value{}, ErrCodec
+		}
+		return d.decodeList(item.item)
+	case opBareVector:
+		if err := d.enter(); err != nil {
+			return Value{}, err
+		}
+		defer d.leave()
+		return d.decodeList(item.item)
+	}
+	return Value{}, ErrCodec
+}
+
+func (d *decoder) decodeList(item *op) (Value, error) {
+	count, err := d.readU32()
+	if err != nil {
+		return Value{}, err
+	}
+	if int64(count) > int64(d.limits.MaxVector) {
+		return Value{}, ErrLimit
+	}
+	list := d.arena.list(int(count))
+	for index := range list {
+		d.path = append(d.path, strconv.Itoa(index))
+		value, err := d.decodeValue(item)
+		d.path = d.path[:len(d.path)-1]
+		if err != nil {
+			return Value{}, err
+		}
+		list[index] = value
+	}
+	return VList(list), nil
+}
+
+func bounded(raw []byte) []byte {
+	if len(raw) > rawCap {
+		raw = raw[:rawCap]
+	}
+	return append([]byte(nil), raw...)
+}
