@@ -114,6 +114,7 @@ type Store struct {
 }
 
 type storeHeader struct {
+	Version   byte
 	Time      uint32
 	MemoryKiB uint32
 	Threads   uint8
@@ -645,6 +646,7 @@ func newStoreHeader(credential Credential) (storeHeader, []byte, error) {
 	if !validCredential(credential) {
 		return header, nil, ErrStore
 	}
+	header.Version = storeVersion
 	header.Time = credential.KDF.Time
 	header.MemoryKiB = credential.KDF.MemoryKiB
 	header.Threads = credential.KDF.Threads
@@ -752,7 +754,7 @@ func deriveFrameKey(root, salt []byte, name string) ([]byte, error) {
 func frameAAD(header storeHeader, frame storeFrame) []byte {
 	out := make([]byte, 0, 4+1+4+4+1+storeSaltSize+2+len(frame.Name)+1+storeSaltSize+storeNonceSize)
 	out = append(out, storeMagic...)
-	out = append(out, storeVersion)
+	out = append(out, header.Version)
 	var parameters [9]byte
 	binary.LittleEndian.PutUint32(parameters[:4], header.Time)
 	binary.LittleEndian.PutUint32(parameters[4:8], header.MemoryKiB)
@@ -815,6 +817,7 @@ func decodeStore(encoded []byte) (storeHeader, []storeFrame, error) {
 	if len(encoded) < 4+1+11+storeSaltSize || !bytes.Equal(encoded[:4], []byte(storeMagic)) || (encoded[4] != storeVersion && encoded[4] != storeVersionPlain) {
 		return header, nil, ErrStoreAuthentication
 	}
+	header.Version = encoded[4]
 	header.Time = binary.LittleEndian.Uint32(encoded[5:9])
 	header.MemoryKiB = binary.LittleEndian.Uint32(encoded[9:13])
 	header.Threads = encoded[13]

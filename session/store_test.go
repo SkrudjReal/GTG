@@ -244,29 +244,39 @@ func TestLegacyStoreVersionReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, frames, err := decodeStore(raw)
+	header, frames, err := decodeStore(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
+	root, err := deriveRoot(credential, header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2header := header
+	v2header.Version = storeVersionPlain
 	legacy := make([]byte, 0, len(raw))
 	legacy = append(legacy, raw[:16+storeSaltSize]...)
 	legacy[4] = storeVersionPlain
 	for _, frame := range frames {
+		plain, err := openFrame(root, header, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rescaled, err := sealFrame(root, v2header, frame.Name, frame.Kind, plain)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var prefix [7]byte
-		binary.LittleEndian.PutUint16(prefix[:2], uint16(len(frame.Name)))
-		prefix[2] = byte(frame.Kind)
-		binary.LittleEndian.PutUint32(prefix[3:7], uint32(len(frame.Ciphertext)))
+		binary.LittleEndian.PutUint16(prefix[:2], uint16(len(rescaled.Name)))
+		prefix[2] = byte(rescaled.Kind)
+		binary.LittleEndian.PutUint32(prefix[3:7], uint32(len(rescaled.Ciphertext)))
 		legacy = append(legacy, prefix[:]...)
-		legacy = append(legacy, frame.Name...)
-		legacy = append(legacy, frame.Salt[:]...)
-		legacy = append(legacy, frame.Nonce[:]...)
-		legacy = append(legacy, frame.Ciphertext...)
+		legacy = append(legacy, rescaled.Name...)
+		legacy = append(legacy, rescaled.Salt[:]...)
+		legacy = append(legacy, rescaled.Nonce[:]...)
+		legacy = append(legacy, rescaled.Ciphertext...)
+		clear(plain)
 	}
-	reopened, err := LoadFile(path, credential)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = reopened
 	if err := os.WriteFile(path, legacy, 0o600); err != nil {
 		t.Fatal(err)
 	}
