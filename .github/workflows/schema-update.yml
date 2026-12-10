@@ -1,8 +1,6 @@
 name: schema-update
 
 on:
-  schedule:
-    - cron: "0 6 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -21,7 +19,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.4'
-      - run: go run ./cmd/tlgen -layer latest
+      - run: go test -p 1 ./schema/... ./client/... -count=1
       - run: go test -p 1 ./... -count=1
       - run: go vet -p 1 ./...
       - id: diff
