@@ -8,15 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 var ErrConfig = errors.New("gtg: bot api configuration rejected")
@@ -328,6 +331,9 @@ func (x *Client) encode(params Params) ([]byte, string, error) {
 			return nil, "", ErrConfig
 		}
 	}
+	if body, handled, err := encodeFlatParams(params, x.value.maxUpload); handled {
+		return body, "application/json", err
+	}
 	var nested []Upload
 	transformed := make(Params, len(params))
 	for key, value := range params {
@@ -414,15 +420,112 @@ func (x *Client) encode(params Params) ([]byte, string, error) {
 	return body.Bytes(), writer.FormDataContentType(), nil
 }
 
+var apiBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func putAPIBuffer(buf *bytes.Buffer) {
+	clear(buf.Bytes())
+	if buf.Cap() <= 64<<10 {
+		buf.Reset()
+		apiBuffers.Put(buf)
+	}
+}
+
+// Copy unescaped UTF-8 directly. Delegate escapes and invalid UTF-8 to the
+// standard encoder to preserve JSON and HTML escaping exactly.
+func writeJSONString(buf *bytes.Buffer, value string) {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(value[i:])
+			if (r != utf8.RuneError || size > 1) && r != '\u2028' && r != '\u2029' {
+				i += size - 1
+				continue
+			}
+		}
+		if c < 0x20 || c >= utf8.RuneSelf || c == '"' || c == '\\' || c == '&' || c == '<' || c == '>' {
+			encoded, _ := json.Marshal(value)
+			buf.Write(encoded)
+			return
+		}
+	}
+	buf.WriteByte('"')
+	buf.WriteString(value)
+	buf.WriteByte('"')
+}
+
+func encodeFlatParams(params Params, limit int64) ([]byte, bool, error) {
+	if params == nil {
+		if limit < 4 {
+			return nil, true, ErrLimit
+		}
+		return []byte("null"), true, nil
+	}
+	var small [16]string
+	keys := small[:0]
+	for k, value := range params {
+		switch value.(type) {
+		case nil, string, int, int64, int32, bool:
+			keys = append(keys, k)
+		default:
+			return nil, false, nil
+		}
+	}
+	slices.Sort(keys)
+	buf := apiBuffers.Get().(*bytes.Buffer)
+	defer putAPIBuffer(buf)
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i != 0 {
+			buf.WriteByte(',')
+		}
+		// Parameter names have already passed validParameter (ASCII).
+		buf.WriteByte('"')
+		buf.WriteString(k)
+		buf.WriteString("\":")
+		switch v := params[k].(type) {
+		case string:
+			if int64(len(v)) > limit-int64(buf.Len()) {
+				return nil, true, ErrLimit
+			}
+			writeJSONString(buf, v)
+		case int:
+			buf.Write(strconv.AppendInt(buf.AvailableBuffer(), int64(v), 10))
+		case int32:
+			buf.Write(strconv.AppendInt(buf.AvailableBuffer(), int64(v), 10))
+		case int64:
+			buf.Write(strconv.AppendInt(buf.AvailableBuffer(), v, 10))
+		case bool:
+			buf.Write(strconv.AppendBool(buf.AvailableBuffer(), v))
+		case nil:
+			buf.WriteString("null")
+		}
+		if int64(buf.Len()) >= limit {
+			return nil, true, ErrLimit
+		}
+	}
+	buf.WriteByte('}')
+	if int64(buf.Len()) > limit {
+		return nil, true, ErrLimit
+	}
+	// RoundTripper may consume the body asynchronously after Do returns.
+	// Retries and redirects also need the identical immutable bytes.
+	return bytes.Clone(buf.Bytes()), true, nil
+}
+
 func (x *Client) decodeResponse(response *http.Response) (Result, *APIError, error) {
 	if response == nil {
 		return Result{}, nil, ErrResponse
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, x.value.maxResponse+1))
-	if err != nil {
+	buf := apiBuffers.Get().(*bytes.Buffer)
+	defer putAPIBuffer(buf)
+	limit := x.value.maxResponse
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	if _, err := buf.ReadFrom(io.LimitReader(response.Body, limit)); err != nil {
 		return Result{}, nil, ErrResponse
 	}
-	defer clear(body)
+	body := buf.Bytes()
 	if int64(len(body)) > x.value.maxResponse {
 		return Result{}, nil, ErrLimit
 	}
@@ -448,7 +551,7 @@ func (x *Client) decodeResponse(response *http.Response) (Result, *APIError, err
 	if len(envelope.Result) == 0 {
 		return Result{}, nil, ErrResponse
 	}
-	return Result{Raw: append(json.RawMessage(nil), envelope.Result...)}, nil, nil
+	return Result{Raw: envelope.Result}, nil, nil
 }
 
 func formValue(value any) (string, error) {

@@ -89,7 +89,7 @@ func (x *Router) Use(middleware Middleware) error {
 	if x.closed {
 		return ErrClosed
 	}
-	x.middlewares = append(x.middlewares, middleware)
+	x.middlewares = append(x.middlewares[:len(x.middlewares):len(x.middlewares)], middleware)
 	return nil
 }
 
@@ -108,7 +108,8 @@ func (x *Router) Handle(group, priority int, handler Handler, filters ...Filter)
 		return 0, ErrClosed
 	}
 	identifier := x.next.Add(1)
-	x.routes = append(x.routes, route{id: identifier, group: group, priority: priority, order: identifier, filters: append([]Filter(nil), filters...), handler: handler})
+	// Dispatch keeps the old slice after unlocking. Publish a new array before sorting.
+	x.routes = append(x.routes[:len(x.routes):len(x.routes)], route{id: identifier, group: group, priority: priority, order: identifier, filters: append([]Filter(nil), filters...), handler: handler})
 	sort.SliceStable(x.routes, func(i, j int) bool {
 		if x.routes[i].group != x.routes[j].group {
 			return x.routes[i].group < x.routes[j].group
@@ -131,7 +132,10 @@ func (x *Router) Remove(identifier uint64) bool {
 		if x.routes[index].id != identifier {
 			continue
 		}
-		x.routes = append(x.routes[:index], x.routes[index+1:]...)
+		routes := make([]route, len(x.routes)-1)
+		copy(routes, x.routes[:index])
+		copy(routes[index:], x.routes[index+1:])
+		x.routes = routes
 		return true
 	}
 	return false
@@ -160,8 +164,8 @@ func (x *Router) Dispatch(ctx context.Context, update Update) error {
 		x.mu.RUnlock()
 		return ErrClosed
 	}
-	routes := append([]route(nil), x.routes...)
-	middlewares := append([]Middleware(nil), x.middlewares...)
+	routes := x.routes
+	middlewares := x.middlewares
 	x.mu.RUnlock()
 	for _, route := range routes {
 		if err := ctx.Err(); err != nil {

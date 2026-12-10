@@ -210,6 +210,10 @@ func DecodeBotUpdate(data []byte) (Update, error) {
 	if len(data) == 0 || !json.Valid(data) {
 		return Update{}, ErrUpdate
 	}
+	return decodeValidBotUpdate(data)
+}
+
+func decodeValidBotUpdate(data []byte) (Update, error) {
 	identifier, ok := objectField(data, "update_id")
 	if !ok {
 		return Update{}, ErrUpdate
@@ -273,15 +277,6 @@ func decodeMessage(data []byte) *Message {
 	var attrs map[string]any
 	if err := json.Unmarshal(data, &attrs); err == nil {
 		result.Attrs = attrs
-	}
-	if date, ok := objectField(data, "date"); ok {
-		result.Date, _ = integer(date)
-	}
-	if from, ok := objectField(data, "from"); ok {
-		value := decodeUser(from)
-		if value.ID != 0 {
-			result.From = &value
-		}
 	}
 	applyBotMedia(result, data)
 	if result.Media != nil && result.Media.Document != nil && result.Media.Document.FileID != nil {
