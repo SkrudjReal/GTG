@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/session"
 	"github.com/i-execute/GTG/tl"
 )
@@ -51,13 +51,13 @@ func TestLiveBotSession(t *testing.T) {
 	if _, err := client.GetMe(ctx); err != nil {
 		t.Fatal("getMe failed")
 	}
-	if _, err := client.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+	if _, err := client.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 		t.Fatal("typed config failed")
 	}
 	if _, err := client.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 		t.Fatal("dynamic config failed")
 	}
-	account := session.Account{Kind: session.BotAccount, DCID: 2, DCs: []session.DC{{ID: 2, Address: "149.154.167.50", Port: 443}}, AuthKey: append([]byte(nil), result.AuthKey...), ServerSalt: result.ServerSalt, TimeOffset: result.TimeOffset, APIID: int32(apiID), BotToken: append([]byte(nil), token...), Layer: int32(tlgen.Layer), Updates: session.Updates{Channels: make(map[int64]int32)}}
+	account := session.Account{Kind: session.BotAccount, DCID: 2, DCs: []session.DC{{ID: 2, Address: "149.154.167.50", Port: 443}}, AuthKey: append([]byte(nil), result.AuthKey...), ServerSalt: result.ServerSalt, TimeOffset: result.TimeOffset, APIID: int32(apiID), BotToken: append([]byte(nil), token...), Layer: int32(schema.BuiltinLayer()), Updates: session.Updates{Channels: make(map[int64]int32)}}
 	store := session.NewStore()
 	if err := store.Put("bot", account); err != nil {
 		account.Destroy()
@@ -126,7 +126,7 @@ func runLiveMessageCheck(t *testing.T, ctx context.Context, client *Client) {
 		if chatID < 1 {
 			t.Skip("target chat is not present in authorized dialogs; send the bot a message and rerun")
 		}
-		peer = tlgen.ConstructorInputPeerUser_DDE8A54C{FUserId1: chatID, FAccessHash2: 0}.Dynamic()
+		peer = tl.Dynamic{Name: "inputPeerUser", Fields: map[string]any{"user_id": chatID, "access_hash": 0}}
 		directFallback = true
 	}
 	_ = cleanupLiveMessages(ctx, client, peer)
@@ -135,7 +135,7 @@ func runLiveMessageCheck(t *testing.T, ctx context.Context, client *Client) {
 		t.Fatal(err)
 	}
 	messageText := "GTG live verification"
-	result, err := client.Call(ctx, tlgen.MethodMessagesSendMessage_FEF48F62{FPeer10: peer, FMessage12: messageText, FRandomId13: int64(binary.LittleEndian.Uint64(random[:]))}.Request())
+	result, err := client.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: map[string]any{"peer": peer, "message": messageText, "random_id": int64(binary.LittleEndian.Uint64(random[:]))}})
 	clear(random[:])
 	if err != nil {
 		if directFallback {
@@ -151,15 +151,15 @@ func runLiveMessageCheck(t *testing.T, ctx context.Context, client *Client) {
 	deleted := false
 	defer func() {
 		if !deleted {
-			_, _ = client.Call(context.Background(), tlgen.MethodMessagesDeleteMessages_E58E95D2{FRevoke2: true, FId3: []any{messageID}}.Request())
+			_, _ = client.Call(context.Background(), tl.Dynamic{Name: "messages.deleteMessages", Fields: map[string]any{"revoke": true, "id": []any{messageID}}})
 		}
 	}()
 	edited := "GTG live verification updated"
-	if _, err := client.Call(ctx, tlgen.MethodMessagesEditMessage_B106E66C{FPeer4: peer, FId5: messageID, FMessage6: &edited}.Request()); err != nil {
+	if _, err := client.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: map[string]any{"peer": peer, "id": messageID, "message": edited}}); err != nil {
 		t.Fatal("editMessage failed")
 	}
 	time.Sleep(300 * time.Millisecond)
-	if _, err := client.Call(ctx, tlgen.MethodMessagesDeleteMessages_E58E95D2{FRevoke2: true, FId3: []any{messageID}}.Request()); err != nil {
+	if _, err := client.Call(ctx, tl.Dynamic{Name: "messages.deleteMessages", Fields: map[string]any{"revoke": true, "id": []any{messageID}}}); err != nil {
 		t.Fatal("deleteMessages failed")
 	}
 	deleted = true
@@ -167,7 +167,7 @@ func runLiveMessageCheck(t *testing.T, ctx context.Context, client *Client) {
 }
 
 func cleanupLiveMessages(ctx context.Context, client *Client, peer tl.Dynamic) error {
-	result, err := client.Call(ctx, tlgen.MethodMessagesGetHistory_4423E6C5{FPeer1: peer, FLimit5: 20}.Request())
+	result, err := client.Call(ctx, tl.Dynamic{Name: "messages.getHistory", Fields: map[string]any{"peer": peer, "limit": 20}})
 	if err != nil {
 		return err
 	}
@@ -176,7 +176,7 @@ func cleanupLiveMessages(ctx context.Context, client *Client, peer tl.Dynamic) e
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err = client.Call(ctx, tlgen.MethodMessagesDeleteMessages_E58E95D2{FRevoke2: true, FId3: ids}.Request())
+	_, err = client.Call(ctx, tl.Dynamic{Name: "messages.deleteMessages", Fields: map[string]any{"revoke": true, "id": ids}})
 	return err
 }
 
@@ -203,7 +203,7 @@ func collectLiveMessageIDs(value tl.Dynamic, ids *[]any) {
 }
 
 func livePeer(ctx context.Context, client *Client, target int64) (tl.Dynamic, bool) {
-	result, err := client.Call(ctx, tlgen.MethodMessagesGetDialogs_A0F4CB4F{FOffsetPeer6: tlgen.NewConstructorInputPeerEmpty_7F3B18EA().Dynamic(), FLimit7: 100}.Request())
+	result, err := client.Call(ctx, tl.Dynamic{Name: "messages.getDialogs", Fields: map[string]any{"offset_peer": tl.Dynamic{Name: "inputPeerEmpty", Fields: map[string]any{}}, "limit": 100}})
 	if err != nil {
 		return tl.Dynamic{}, false
 	}
@@ -216,7 +216,7 @@ func livePeer(ctx context.Context, client *Client, target int64) (tl.Dynamic, bo
 			id, idOK := user.Fields["id"].(int64)
 			hash, hashOK := user.Fields["access_hash"].(int64)
 			if idOK && hashOK && id == target {
-				return tlgen.ConstructorInputPeerUser_DDE8A54C{FUserId1: id, FAccessHash2: hash}.Dynamic(), true
+				return tl.Dynamic{Name: "inputPeerUser", Fields: map[string]any{"user_id": id, "access_hash": hash}}, true
 			}
 		}
 	}
@@ -231,12 +231,12 @@ func livePeer(ctx context.Context, client *Client, target int64) (tl.Dynamic, bo
 				continue
 			}
 			if chat.Name == "chat" && (id == target || -id == target) {
-				return tlgen.ConstructorInputPeerChat_35A95CB9{FChatId1: id}.Dynamic(), true
+				return tl.Dynamic{Name: "inputPeerChat", Fields: map[string]any{"chat_id": id}}, true
 			}
 			if chat.Name == "channel" {
 				hash, hashOK := chat.Fields["access_hash"].(int64)
 				if hashOK && (id == target || -(1000000000000+id) == target) {
-					return tlgen.ConstructorInputPeerChannel_27BCBBFC{FChannelId1: id, FAccessHash2: hash}.Dynamic(), true
+					return tl.Dynamic{Name: "inputPeerChannel", Fields: map[string]any{"channel_id": id, "access_hash": hash}}, true
 				}
 			}
 		}

@@ -3,7 +3,7 @@ package html
 import (
 	"testing"
 
-	"github.com/i-execute/GTG/telegram"
+	gtgschema "github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -24,11 +24,11 @@ func TestParseTelegramHTML(t *testing.T) {
 		t.Fatalf("entities = %#v", document.Entities)
 	}
 	for _, entity := range document.Entities {
-		encoded, err := telegram.Schema().Encode(entity)
+		encoded, err := gtgschema.BuiltinSchema().Encode(entity)
 		if err != nil {
 			t.Fatalf("encode %s: %v", entity.Name, err)
 		}
-		decoded, unknown, err := telegram.Schema().Decode(encoded)
+		decoded, unknown, err := gtgschema.BuiltinSchema().Decode(encoded)
 		if err != nil || unknown != nil || decoded.Name != entity.Name {
 			t.Fatalf("round trip %s: %v %#v", entity.Name, err, unknown)
 		}

@@ -5,12 +5,12 @@ package tl_test
 import (
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
 func FuzzFullGeneratedDynamicDecode(f *testing.F) {
-	schema := tlgen.Schema()
+	schema := schema.BuiltinSchema()
 	for _, declaration := range schema.Declarations() {
 		seed := make([]byte, 4)
 		seed[0] = byte(declaration.Constructor)

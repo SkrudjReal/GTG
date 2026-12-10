@@ -28,8 +28,8 @@ import (
 	"github.com/i-execute/GTG/client"
 	"github.com/i-execute/GTG/entities"
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/runtime"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/session"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/turbo"
@@ -357,7 +357,7 @@ func harvestUserPeerFromDifference(ctx context.Context, connection *client.Clien
 	if wanted == 0 {
 		return session.Peer{}, false
 	}
-	stateValue, err := connection.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request())
+	stateValue, err := connection.Call(ctx, reqUpdateState())
 	if err != nil {
 		return session.Peer{}, false
 	}
@@ -369,8 +369,8 @@ func harvestUserPeerFromDifference(ctx context.Context, connection *client.Clien
 	if stored := int32(account.Updates.PTS) - 1; stored > 0 && stored < base {
 		base = stored
 	}
-	request := tlgen.MethodUpdatesGetDifference_19C2F763{FPts2: base, FDate5: date, FQts6: qts}
-	value, err := connection.Call(ctx, request.Request())
+	request := reqGetDifference(base, date, qts)
+	value, err := connection.Call(ctx, request)
 	if err != nil {
 		return session.Peer{}, false
 	}
@@ -444,7 +444,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 	rep.add("W1", "dial", pass, fmt.Sprintf("dc=%d websocket dial ok", dc), time.Since(start))
 
 	start = time.Now()
-	value, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request())
+	value, err := connection.Call(ctx, reqHelpGetConfig())
 	_ = connection.Close()
 	if err != nil {
 		rep.add("W1", "getConfig", fail, errDetail(err), time.Since(start))
@@ -463,7 +463,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		rep.add("W1", "after-reconnect", fail, errDetail(err), time.Since(start))
 		return
 	}
-	value, err = connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request())
+	value, err = connection.Call(ctx, reqHelpGetConfig())
 	if err != nil {
 		_ = connection.Close()
 		rep.add("W1", "after-reconnect", fail, errDetail(err), time.Since(start))
@@ -502,12 +502,8 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		return
 	}
 	start = time.Now()
-	send := tlgen.MethodMessagesSendMessage_FEF48F62{
-		FPeer10:     inputPeerUser(peer),
-		FMessage12:  "gtg-live W1 websocket",
-		FRandomId13: int64(random[0])<<56 | int64(random[1])<<48 | int64(random[2])<<40 | int64(random[3])<<32 | int64(random[4])<<24 | int64(random[5])<<16 | int64(random[6])<<8 | int64(random[7]),
-	}
-	value, err = connection.Call(ctx, send.Request())
+	send := reqSendMessage(inputPeerUser(peer), "gtg-live W1 websocket", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	value, err = connection.Call(ctx, send)
 	if err != nil {
 		rep.add("W1", "send", fail, errDetail(err), time.Since(start))
 		return
@@ -530,8 +526,8 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 
 	start = time.Now()
 	edited := "gtg-live W1 websocket edited"
-	edit := tlgen.MethodMessagesEditMessage_B106E66C{FPeer4: inputPeerUser(peer), FId5: int32(messageID), FMessage6: &edited}
-	if _, err := connection.Call(ctx, edit.Request()); err != nil {
+	edit := reqEditMessage(inputPeerUser(peer), int32(messageID), edited)
+	if _, err := connection.Call(ctx, edit); err != nil {
 		rep.add("W1", "edit", fail, errDetail(err), time.Since(start))
 		return
 	}
@@ -550,8 +546,8 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		return
 	}
 	start = time.Now()
-	request := tlgen.MethodUpdatesGetDifference_19C2F763{FPts2: pts, FDate5: int32(account.Updates.Date), FQts6: int32(account.Updates.QTS)}
-	value, err = connection.Call(ctx, request.Request())
+	request := reqGetDifference(pts, int32(account.Updates.Date), int32(account.Updates.QTS))
+	value, err = connection.Call(ctx, request)
 	if err != nil {
 		rep.add("W1", "difference", fail, errDetail(err), time.Since(start))
 		return
@@ -780,7 +776,7 @@ func runImportStringSession(sessionPath, vaultPath string) error {
 	if err != nil {
 		return err
 	}
-	imported.Layer = tlgen.Layer
+	imported.Layer = int32(schema.BuiltinLayer())
 	credential, err := vaultCredential(apiHash)
 	if err != nil {
 		return err
@@ -971,7 +967,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	appliedLayer := applySchemaToClient(connection, vaultPath, schemaOverride, rep, "L2")
 
 	start = time.Now()
-	value, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request())
+	value, err := connection.Call(ctx, reqHelpGetConfig())
 	if err != nil {
 		rep.add("L2", "getConfig", fail, errDetail(err), time.Since(start))
 		return
@@ -1020,7 +1016,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 				rep.add("L2", "migrate", fail, fmt.Sprintf("dc %d dial %s", target, errDetail(err)), time.Since(start))
 				return
 			}
-			if value, cfgErr := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); cfgErr == nil {
+			if value, cfgErr := connection.Call(ctx, reqHelpGetConfig()); cfgErr == nil {
 				if parsed, list, parsedOK := parseConfigValue(value); parsedOK {
 					if parsed > 0 {
 						dcID = parsed
@@ -1042,8 +1038,8 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 
 	start = time.Now()
-	self := tlgen.NewConstructorInputUserSelf_F7C1B13F().Dynamic()
-	request := tlgen.MethodUsersGetUsers_0D91A548{FId1: []any{self}}.Request()
+	self := reqInputUserSelf()
+	request := reqGetUsers(self)
 	value, err = connection.Call(ctx, request)
 	if err != nil {
 		rep.add("L2", "getUsers", fail, errDetail(err), time.Since(start))
@@ -1086,7 +1082,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 		value.UserID = userID
 		value.APIID = int32(apiID)
 		value.BotToken = []byte(token)
-		value.Layer = tlgen.Layer
+		value.Layer = int32(schema.BuiltinLayer())
 		savedPeers = len(value.Peers)
 		return nil
 	}); mergeErr != nil {
@@ -1154,8 +1150,8 @@ func runL5(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	defer connection.Close()
-	self := tlgen.NewConstructorInputUserSelf_F7C1B13F().Dynamic()
-	request := tlgen.MethodUsersGetUsers_0D91A548{FId1: []any{self}}.Request()
+	self := reqInputUserSelf()
+	request := reqGetUsers(self)
 	value, err := connection.Call(ctx, request)
 	if err != nil {
 		rep.add("L5", "restore-getUsers", fail, errDetail(err), time.Since(start))
@@ -1192,8 +1188,8 @@ func runL6(ctx context.Context, rep *report, live bool, vaultPath string) {
 		rep.add("L6", "bad-salt-dial", fail, errDetail(err), time.Since(start))
 		return
 	}
-	self := tlgen.NewConstructorInputUserSelf_F7C1B13F().Dynamic()
-	request := tlgen.MethodUsersGetUsers_0D91A548{FId1: []any{self}}.Request()
+	self := reqInputUserSelf()
+	request := reqGetUsers(self)
 	if _, err := connection.Call(ctx, request); err != nil {
 		_ = connection.Close()
 		rep.add("L6", "bad_server_salt", fail, errDetail(err), time.Since(start))
@@ -1306,7 +1302,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 	rep.add(step, "dial", pass, "obfuscated init through proxy ok", time.Since(start))
 
 	start = time.Now()
-	value, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request())
+	value, err := connection.Call(ctx, reqHelpGetConfig())
 	if err != nil {
 		_ = connection.Close()
 		rep.add(step, "getConfig", fail, errDetail(err), time.Since(start))
@@ -1333,12 +1329,8 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 		var random [8]byte
 		if _, err := rand.Read(random[:]); err == nil && rep.msgs < 20 {
 			start = time.Now()
-			send := tlgen.MethodMessagesSendMessage_FEF48F62{
-				FPeer10:     inputPeerUser(peer),
-				FMessage12:  "gtg-live proxy",
-				FRandomId13: int64(random[0])<<56 | int64(random[1])<<48 | int64(random[2])<<40 | int64(random[3])<<32 | int64(random[4])<<24 | int64(random[5])<<16 | int64(random[6])<<8 | int64(random[7]),
-			}
-			value, err = connection.Call(ctx, send.Request())
+			send := reqSendMessage(inputPeerUser(peer), "gtg-live proxy", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+			value, err = connection.Call(ctx, send)
 			if err != nil {
 				rep.add(step, "send", fail, errDetail(err), time.Since(start))
 			} else {
@@ -1354,8 +1346,8 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 
 					start = time.Now()
 					edited := "gtg-live proxy edited"
-					edit := tlgen.MethodMessagesEditMessage_B106E66C{FPeer4: inputPeerUser(peer), FId5: int32(messageID), FMessage6: &edited}
-					if _, err := connection.Call(ctx, edit.Request()); err != nil {
+					edit := reqEditMessage(inputPeerUser(peer), int32(messageID), edited)
+					if _, err := connection.Call(ctx, edit); err != nil {
 						rep.add(step, "edit", fail, errDetail(err), time.Since(start))
 					} else {
 						rep.add(step, "edit", pass, "messages.editMessage ok", time.Since(start))
@@ -1387,7 +1379,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 		rep.add(step, "after-reconnect", fail, errDetail(err), time.Since(start))
 		return
 	}
-	value, err = connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request())
+	value, err = connection.Call(ctx, reqHelpGetConfig())
 	if err != nil {
 		_ = connection.Close()
 		rep.add(step, "after-reconnect", fail, errDetail(err), time.Since(start))
@@ -1400,8 +1392,8 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 		rep.add(step, "difference", skip, "vault updates state empty", 0)
 	} else {
 		start = time.Now()
-		request := tlgen.MethodUpdatesGetDifference_19C2F763{FPts2: pts, FDate5: date, FQts6: qts}
-		value, err = connection.Call(ctx, request.Request())
+		request := reqGetDifference(pts, date, qts)
+		value, err = connection.Call(ctx, request)
 		if err != nil {
 			rep.add(step, "difference", fail, errDetail(err), time.Since(start))
 		} else {
@@ -1468,7 +1460,7 @@ func recordSelfFingerprint(ctx context.Context, conn *client.Client, vaultPath s
 		return err
 	}
 	var current *authorizationFingerprint
-	for _, raw := range dynList(res.Value().Fields["authorizations"]) {
+	for _, raw := range dynList(res.Fields["authorizations"]) {
 		dyn, ok := dynDynamic(raw)
 		if !ok {
 			continue
@@ -1779,17 +1771,15 @@ func deleteAPIName(peer session.Peer) string {
 // channels.deleteMessages.
 func deleteMessage(ctx context.Context, connection *client.Client, peer session.Peer, messageID int64) error {
 	if peer.Kind == "channel" {
-		remove := tlgen.NewMethodChannelsDeleteMessages_84C1FD4E()
-		remove.FChannel1 = tl.Dynamic{Name: "inputChannel", Fields: map[string]any{
+		remove := reqChannelDeleteMessages(tl.Dynamic{Name: "inputChannel", Fields: map[string]any{
 			"channel_id":  peer.ID,
 			"access_hash": peer.AccessHash,
-		}}
-		remove.FId2 = []any{int32(messageID)}
-		_, err := connection.Call(ctx, remove.Request())
+		}}, int32(messageID))
+		_, err := connection.Call(ctx, remove)
 		return err
 	}
-	remove := tlgen.MethodMessagesDeleteMessages_E58E95D2{FRevoke2: true, FId3: []any{int32(messageID)}}
-	_, err := connection.Call(ctx, remove.Request())
+	remove := reqDeleteMessages(true, int32(messageID))
+	_, err := connection.Call(ctx, remove)
 	return err
 }
 
@@ -1830,7 +1820,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 			rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
 			return
 		}
-		stateValue, err := connection.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request())
+		stateValue, err := connection.Call(ctx, reqUpdateState())
 		_ = connection.Close()
 		if err != nil {
 			rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
@@ -1898,8 +1888,8 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 	defer poll.Close()
 	for time.Now().Before(deadline) && !resultPeer.found {
-		request := tlgen.MethodUpdatesGetDifference_19C2F763{FPts2: state.PTS, FDate5: state.Date, FQts6: state.QTS}
-		value, callErr := poll.Call(ctx, request.Request())
+		request := reqGetDifference(state.PTS, state.Date, state.QTS)
+		value, callErr := poll.Call(ctx, request)
 		if callErr != nil {
 			_ = poll.Close()
 			poll, err = client.Dial(ctx, config)
@@ -1995,7 +1985,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 				state.Seq = int32(nextSeq)
 			}
 		case "updates.differenceTooLong":
-			stateValue, stateErr := poll.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request())
+			stateValue, stateErr := poll.Call(ctx, reqUpdateState())
 			if stateErr == nil {
 				if nextPTS, nextQTS, nextDate, nextSeq, ok := updateStateFields(stateValue); ok {
 					state = session.Updates{PTS: nextPTS, QTS: nextQTS, Seq: nextSeq, Date: nextDate}
@@ -2023,7 +2013,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 	rep.add("L3", "wait", pass, fmt.Sprintf("updateNewMessage user=%d", resultPeer.peer.ID), time.Since(start))
 	if refresh, refreshErr := client.Dial(ctx, config); refreshErr == nil {
-		if stateValue, stateErr := refresh.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request()); stateErr == nil {
+		if stateValue, stateErr := refresh.Call(ctx, reqUpdateState()); stateErr == nil {
 			if pts, qts, date, seq, ok := updateStateFields(stateValue); ok {
 				state = session.Updates{PTS: pts, QTS: qts, Seq: seq, Date: date}
 				rep.add("L7", "getState", pass, fmt.Sprintf("pts=%d date=%d saved", pts, date), 0)
@@ -2057,8 +2047,8 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 		rep.add("L7", "after-restart", fail, errDetail(err), time.Since(start))
 		return
 	}
-	request := tlgen.MethodUpdatesGetDifference_19C2F763{FPts2: state.PTS, FDate5: state.Date, FQts6: state.QTS}
-	value, err := restart.Call(ctx, request.Request())
+	request := reqGetDifference(state.PTS, state.Date, state.QTS)
+	value, err := restart.Call(ctx, request)
 	_ = restart.Close()
 	if err != nil {
 		rep.add("L7", "after-restart", fail, errDetail(err), time.Since(start))
@@ -2091,7 +2081,7 @@ func runL7(ctx context.Context, rep *report, live bool, vaultPath string) {
 		rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
 		return
 	}
-	stateValue, err := connection.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request())
+	stateValue, err := connection.Call(ctx, reqUpdateState())
 	_ = connection.Close()
 	if err != nil {
 		rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
@@ -2120,8 +2110,8 @@ func runL7(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	defer restart.Close()
-	request := tlgen.MethodUpdatesGetDifference_19C2F763{FPts2: state.PTS, FDate5: state.Date, FQts6: state.QTS}
-	value, err := restart.Call(ctx, request.Request())
+	request := reqGetDifference(state.PTS, state.Date, state.QTS)
+	value, err := restart.Call(ctx, request)
 	if err != nil {
 		rep.add("L7", "after-restart", fail, errDetail(err), time.Since(start))
 		return
@@ -2157,12 +2147,8 @@ func runL4(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	start := time.Now()
-	send := tlgen.MethodMessagesSendMessage_FEF48F62{
-		FPeer10:     inputPeerUser(peer),
-		FMessage12:  "gtg-live L4 mtproto",
-		FRandomId13: int64(random[0])<<56 | int64(random[1])<<48 | int64(random[2])<<40 | int64(random[3])<<32 | int64(random[4])<<24 | int64(random[5])<<16 | int64(random[6])<<8 | int64(random[7]),
-	}
-	value, err := connection.Call(ctx, send.Request())
+	send := reqSendMessage(inputPeerUser(peer), "gtg-live L4 mtproto", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	value, err := connection.Call(ctx, send)
 	if err != nil {
 		rep.add("L4", "send", fail, errDetail(err), time.Since(start))
 		return
@@ -2185,8 +2171,8 @@ func runL4(ctx context.Context, rep *report, live bool, vaultPath string) {
 
 	start = time.Now()
 	edited := "gtg-live L4 edited"
-	edit := tlgen.MethodMessagesEditMessage_B106E66C{FPeer4: inputPeerUser(peer), FId5: int32(messageID), FMessage6: &edited}
-	if _, err := connection.Call(ctx, edit.Request()); err != nil {
+	edit := reqEditMessage(inputPeerUser(peer), int32(messageID), edited)
+	if _, err := connection.Call(ctx, edit); err != nil {
 		rep.add("L4", "edit", fail, errDetail(err), time.Since(start))
 		return
 	}
@@ -2241,8 +2227,8 @@ func runL8(ctx context.Context, rep *report, live bool, vaultPath string) {
 	fileID := int64(fileRaw[0])<<56 | int64(fileRaw[1])<<48 | int64(fileRaw[2])<<40 | int64(fileRaw[3])<<32 | int64(fileRaw[4])<<24 | int64(fileRaw[5])<<16 | int64(fileRaw[6])<<8 | int64(fileRaw[7])
 	digest := md5.Sum(payload)
 	start := time.Now()
-	part := tlgen.MethodUploadSaveFilePart_B304A621{FFileId1: fileID, FFilePart2: 0, FBytes3: payload}
-	if _, err := connection.Call(ctx, part.Request()); err != nil {
+	part := reqSaveFilePart(fileID, 0, payload)
+	if _, err := connection.Call(ctx, part); err != nil {
 		rep.add("L8", "saveFilePart", fail, errDetail(err), time.Since(start))
 		return
 	}
@@ -2271,13 +2257,8 @@ func runL8(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	start = time.Now()
-	send := tlgen.MethodMessagesSendMedia_0330E77F{
-		FPeer9:      inputPeerUser(peer),
-		FMedia11:    media,
-		FMessage12:  "gtg-live L8 file",
-		FRandomId13: int64(random[0])<<56 | int64(random[1])<<48 | int64(random[2])<<40 | int64(random[3])<<32 | int64(random[4])<<24 | int64(random[5])<<16 | int64(random[6])<<8 | int64(random[7]),
-	}
-	value, err := connection.Call(ctx, send.Request())
+	send := reqSendMedia(inputPeerUser(peer), media, "gtg-live L8 file", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	value, err := connection.Call(ctx, send)
 	if err != nil {
 		rep.add("L8", "sendMedia", fail, errDetail(err), time.Since(start))
 		return
@@ -2311,8 +2292,8 @@ func runL8(ctx context.Context, rep *report, live bool, vaultPath string) {
 		"file_reference": fileReference,
 		"thumb_size":     "",
 	}}
-	fetch := tlgen.MethodUploadGetFile_BE5335BE{FLocation4: location, FOffset5: 0, FLimit6: 1 << 20}
-	fetched, err := connection.Call(ctx, fetch.Request())
+	fetch := reqGetFile(location, int64(0), 1<<20)
+	fetched, err := connection.Call(ctx, fetch)
 	if err != nil {
 		rep.add("L8", "getFile", fail, errDetail(err), time.Since(start))
 		return
@@ -2432,7 +2413,7 @@ func runL9(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 		rep.add("L9", "mtproto-echo", fail, errDetail(seedErr), 0)
 		return
 	}
-	seedValue, seedCallErr := seedConn.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request())
+	seedValue, seedCallErr := seedConn.Call(ctx, reqUpdateState())
 	_ = seedConn.Close()
 	if seedCallErr == nil {
 		if pts, qts, date, seq, okFields := updateStateFields(seedValue); okFields {
@@ -2490,12 +2471,8 @@ func runL9(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 	sendMT := func(callCtx context.Context, message *runtime.Message) error {
 		if message.Kind == runtime.KindText {
-			request := tlgen.MethodMessagesSendMessage_FEF48F62{
-				FPeer10:     inputPeerUser(peer),
-				FMessage12:  "echo(mt): " + message.Text.String(),
-				FRandomId13: echoRandom(),
-			}
-			_, err := managed.Call(callCtx, request.Request())
+			request := reqSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), echoRandom())
+			_, err := managed.Call(callCtx, request)
 			return err
 		}
 		media, buildErr := runtime.InputMediaFromMessage(message)
@@ -2913,7 +2890,7 @@ func l10Capture(dir, transport string, message *runtime.Message, sequence int) {
 	}
 	if message.Media != nil && message.Media.Source.Name != "" {
 		sanitized := sanitizeMTValue(message.Media.Source)
-		if encoded, err := tlgen.Schema().Encode(sanitized); err == nil {
+		if encoded, err := schema.BuiltinSchema().Encode(sanitized); err == nil {
 			entry["media_tl_hex"] = hex.EncodeToString(encoded)
 		}
 	}
@@ -3247,12 +3224,8 @@ func runL10MT(ctx context.Context, rep *report, vaultPath string, wait time.Dura
 			return nil
 		}
 		if message.Kind == runtime.KindText {
-			request := tlgen.MethodMessagesSendMessage_FEF48F62{
-				FPeer10:     inputPeerUser(peer),
-				FMessage12:  "echo(mt): " + message.Text.String(),
-				FRandomId13: echoRandom(),
-			}
-			if response, sendErr := managed.Call(handlerCtx, request.Request()); sendErr == nil {
+			request := reqSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), echoRandom())
+			if response, sendErr := managed.Call(handlerCtx, request); sendErr == nil {
 				result = "sendtext"
 				_ = response
 			}
@@ -3515,12 +3488,8 @@ func runL11(ctx context.Context, rep *report, bc *botapi.Client, live bool, vaul
 										rep.bump(1)
 									}
 								} else if message.Kind == runtime.KindText {
-									request := tlgen.MethodMessagesSendMessage_FEF48F62{
-										FPeer10:     inputPeerUser(peer),
-										FMessage12:  "echo(mt): " + message.Text.String(),
-										FRandomId13: time.Now().UnixNano(),
-									}
-									if _, callErr := managed.Call(handlerCtx, request.Request()); callErr == nil {
+									request := reqSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), time.Now().UnixNano())
+									if _, callErr := managed.Call(handlerCtx, request); callErr == nil {
 										rep.bump(1)
 									}
 								}
@@ -3729,21 +3698,11 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 					read += n
 				}
 				callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-				_, err := managed.Call(callCtx, tlgen.MethodUploadSaveBigFilePart_DE7B673D{
-					FFileId1:         fileID,
-					FFilePart2:       part,
-					FFileTotalParts3: totalParts,
-					FBytes4:          buffer[:chunk],
-				}.Request())
+				_, err := managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:chunk]))
 				cancel()
 				if err != nil {
 					callCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
-					_, err = managed.Call(callCtx, tlgen.MethodUploadSaveBigFilePart_DE7B673D{
-						FFileId1:         fileID,
-						FFilePart2:       part,
-						FFileTotalParts3: totalParts,
-						FBytes4:          buffer[:chunk],
-					}.Request())
+					_, err = managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:chunk]))
 					cancel()
 				}
 				if err != nil {
@@ -3775,11 +3734,11 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 
 	media := tl.Dynamic{Name: "inputMediaUploadedDocument", Fields: map[string]any{
 		"flags":      int32(0),
-		"file":       tlgen.NewConstructorInputFileBig_FA4F0BB5().Dynamic(),
+		"file":       reqInputFileBig(0, 0, ""),
 		"mime_type":  "application/octet-stream",
 		"attributes": []any{},
 	}}
-	media.Fields["file"] = tlgen.ConstructorInputFileBig_FA4F0BB5{FId1: fileID, FParts2: totalParts, FName3: label + ".bin"}.Dynamic()
+	media.Fields["file"] = reqInputFileBig(fileID, totalParts, label+".bin")
 	message := &runtime.Message{Kind: runtime.KindDocument, Media: &runtime.Media{Kind: runtime.KindDocument, Document: &runtime.DocumentMedia{}}}
 	sendRequest := runtime.SendMediaRequest(inputPeerUser(peer), message, media, time.Now().UnixNano())
 	response, err := managed.Call(ctx, sendRequest)
@@ -3791,17 +3750,10 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 		return false, false, "send: no document in response"
 	}
 	defer func() {
-		_, _ = managed.Call(context.Background(), tlgen.MethodMessagesDeleteMessages_E58E95D2{
-			FRevoke2: true,
-			FId3:     []any{int32(sent.ID)},
-		}.Request())
+		_, _ = managed.Call(context.Background(), reqDeleteMessages(true, int32(sent.ID)))
 	}()
 
-	location := tlgen.ConstructorInputDocumentFileLocation_BAD07584{
-		FId1:            sent.Media.Document.ID,
-		FAccessHash2:    sent.Media.Document.AccessHash,
-		FFileReference3: sent.Media.Document.FileReference,
-	}.Dynamic()
+	location := reqInputDocumentFileLocation(sent.Media.Document.ID, sent.Media.Document.AccessHash, sent.Media.Document.FileReference)
 	chunkCount := int((size + l12PartSize - 1) / l12PartSize)
 	downloaded := make([]byte, size)
 	downCh := make(chan int, chunkCount)
@@ -3818,19 +3770,11 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 			for index := range downCh {
 				offset := int64(index) * l12PartSize
 				callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-				value, err := managed.Call(callCtx, tlgen.MethodUploadGetFile_BE5335BE{
-					FLocation4: location,
-					FOffset5:   offset,
-					FLimit6:    512 * 1024,
-				}.Request())
+				value, err := managed.Call(callCtx, reqGetFile(location, offset, 512*1024))
 				cancel()
 				if err != nil {
 					callCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
-					value, err = managed.Call(callCtx, tlgen.MethodUploadGetFile_BE5335BE{
-						FLocation4: location,
-						FOffset5:   offset,
-						FLimit6:    512 * 1024,
-					}.Request())
+					value, err = managed.Call(callCtx, reqGetFile(location, offset, 512*1024))
 					cancel()
 				}
 				if err != nil {
@@ -3969,7 +3913,7 @@ func runLoginWithStep(ctx context.Context, rep *report, live bool, phone, code, 
 			value.ServerSalt = salt
 			value.TimeOffset = offset
 			value.APIID = int32(apiID)
-			value.Layer = tlgen.Layer
+			value.Layer = int32(schema.BuiltinLayer())
 			value.PendingLogin = &session.PendingLogin{PhoneNumber: phone, CodeHash: codeHash, SentAt: time.Now().Unix()}
 			return nil
 		}); saveErr != nil {
@@ -4015,7 +3959,7 @@ func runLoginWithStep(ctx context.Context, rep *report, live bool, phone, code, 
 	})
 	userID := int64(0)
 	if err == nil {
-		if items, ok := selfValue.Value().Fields["items"].([]any); ok && len(items) > 0 {
+		if items, ok := selfValue.Fields["items"].([]any); ok && len(items) > 0 {
 			if user, isDyn := items[0].(tl.Dynamic); isDyn {
 				userID, _ = dynInt64(user.Fields["id"])
 			}
@@ -4040,7 +3984,7 @@ func runLoginWithStep(ctx context.Context, rep *report, live bool, phone, code, 
 		value.TimeOffset = offset
 		value.UserID = userID
 		value.APIID = int32(apiID)
-		value.Layer = tlgen.Layer
+		value.Layer = int32(schema.BuiltinLayer())
 		value.PendingLogin = nil
 		return nil
 	}); err != nil {
@@ -4113,9 +4057,9 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 			rep.add("U2", "exportToken", fail, errDetail(err), time.Since(start))
 			return
 		}
-		switch value.Value().Name {
+		switch value.Name {
 		case "auth.loginToken":
-			token, _ := value.Value().Fields["token"].([]byte)
+			token, _ := value.Fields["token"].([]byte)
 			if len(token) == 0 {
 				rep.add("U2", "exportToken", fail, "empty token", time.Since(start))
 				return
@@ -4127,7 +4071,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 				rep.add("U2", "qr-token", pass, "link printed, waiting for scan", time.Since(start))
 			}
 		case "auth.loginTokenMigrateTo":
-			target, _ := value.Value().Fields["dc_id"].(int32)
+			target, _ := value.Fields["dc_id"].(int32)
 			endpoint, ok := dcEndpoint(productionDCs, target)
 			if !ok {
 				rep.add("U2", "migrate", fail, fmt.Sprintf("dc %d endpoint missing", target), time.Since(start))
@@ -4148,7 +4092,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 			}
 			rep.add("U2", "migrate", pass, fmt.Sprintf("moved to dc%d", target), time.Since(start))
 		case "auth.loginTokenSuccess":
-			authorization, _ := value.Value().Fields["authorization"].(tl.Dynamic)
+			authorization, _ := value.Fields["authorization"].(tl.Dynamic)
 			user, _ := authorization.Fields["user"].(tl.Dynamic)
 			userID, _ := user.Fields["id"].(int64)
 			if userID == 0 {
@@ -4168,7 +4112,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 				account.TimeOffset = offset
 				account.UserID = userID
 				account.APIID = int32(apiID)
-				account.Layer = tlgen.Layer
+				account.Layer = int32(schema.BuiltinLayer())
 				account.PendingLogin = nil
 				return nil
 			}); err != nil {
@@ -4184,7 +4128,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 			rep.add("U2", "fingerprint", pass, "test session fingerprint recorded", time.Since(start))
 			return
 		default:
-			rep.add("U2", "exportToken", fail, "unexpected result "+value.Value().Name, time.Since(start))
+			rep.add("U2", "exportToken", fail, "unexpected result "+value.Name, time.Since(start))
 			return
 		}
 		select {
@@ -4266,7 +4210,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		if err != nil {
 			return tl.Dynamic{}, err
 		}
-		return res.Value(), nil
+		return res, nil
 	}
 
 	exported, err := exportOnce()
@@ -4302,7 +4246,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		})
 		userID := int64(0)
 		if err == nil {
-			items, _ := selfRes.Value().Fields["items"].([]any)
+			items, _ := selfRes.Fields["items"].([]any)
 			if len(items) > 0 {
 				user, _ := items[0].(tl.Dynamic)
 				userID, _ = user.Fields["id"].(int64)
@@ -4320,7 +4264,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 			account.TimeOffset = offset
 			account.UserID = userID
 			account.APIID = int32(apiID)
-			account.Layer = tlgen.Layer
+			account.Layer = int32(schema.BuiltinLayer())
 			account.PendingLogin = nil
 			return nil
 		}); err != nil {
@@ -4386,12 +4330,12 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 				rep.add(step, "importToken", fail, errDetail(err), time.Since(start))
 				return
 			}
-			if res.Value().Name == "auth.loginTokenSuccess" {
+			if res.Name == "auth.loginTokenSuccess" {
 				rep.add(step, "migrate", pass, fmt.Sprintf("moved to dc%d and token imported", target), time.Since(start))
 				_ = save()
 				return
 			}
-			rep.add(step, "migrate", fail, "import returned "+res.Value().Name, time.Since(start))
+			rep.add(step, "migrate", fail, "import returned "+res.Name, time.Since(start))
 			return
 		case "auth.loginToken":
 			// token still pending; poll shortly
@@ -4511,7 +4455,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		return
 	}
 	selfID := int64(0)
-	if items, ok := selfValue.Value().Fields["items"].([]any); ok && len(items) > 0 {
+	if items, ok := selfValue.Fields["items"].([]any); ok && len(items) > 0 {
 		if user, ok := items[0].(tl.Dynamic); ok {
 			selfID, _ = dynInt64(user.Fields["id"])
 		}
@@ -4545,7 +4489,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		rep.add(step, "source-authorizations", fail, errDetail(err), time.Since(start))
 		return
 	}
-	candidates := matchAuthorizationFingerprint(dynList(srcAuths.Value().Fields["authorizations"]), fp)
+	candidates := matchAuthorizationFingerprint(dynList(srcAuths.Fields["authorizations"]), fp)
 	if len(candidates) != 1 {
 		_ = srcConn.Close()
 		reason := fmt.Sprintf("refusing to revoke: %d source authorizations match the test fingerprint (want exactly 1) — nothing done", len(candidates))
@@ -4650,7 +4594,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "getSelf", fail, errDetail(err), time.Since(start))
 		return
 	}
-	items, itemsOK := selfValue.Value().Fields["items"].([]any)
+	items, itemsOK := selfValue.Fields["items"].([]any)
 	var selfID int64
 	if itemsOK && len(items) > 0 {
 		if user, isDyn := items[0].(tl.Dynamic); isDyn {
@@ -4671,10 +4615,10 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		return
 	}
 	dcCount := 0
-	if list, ok := configValue.Value().Fields["dc_options"].([]any); ok {
+	if list, ok := configValue.Fields["dc_options"].([]any); ok {
 		dcCount = len(list)
 	}
-	rep.add("U1", "getConfig", pass, fmt.Sprintf("name=%s dc_options=%d", configValue.Value().Name, dcCount), time.Since(start))
+	rep.add("U1", "getConfig", pass, fmt.Sprintf("name=%s dc_options=%d", configValue.Name, dcCount), time.Since(start))
 
 	stateValue, err := conn.Invoke(ctx, "updates.getState", client.Params{})
 	if err != nil {
@@ -4682,7 +4626,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "getState", fail, errDetail(err), time.Since(start))
 		return
 	}
-	pts, qts, date, seq, parsed := updateStateFields(stateValue.Value())
+	pts, qts, date, seq, parsed := updateStateFields(stateValue)
 	if !parsed {
 		_ = conn.Close()
 		rep.add("U1", "getState", fail, "state rejected", time.Since(start))
@@ -4737,7 +4681,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "difference", fail, errDetail(err), time.Since(start))
 		return
 	}
-	rep.add("U1", "difference", pass, "result="+difference.Value().Name, time.Since(start))
+	rep.add("U1", "difference", pass, "result="+difference.Name, time.Since(start))
 
 	wanted, wantedOK := chatRawID(rep.chat)
 	if !wantedOK {
@@ -4756,7 +4700,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "dialogs", fail, errDetail(dialogsErr), time.Since(start))
 		return
 	}
-	dialogsDynamic := dialogsValue.Value()
+	dialogsDynamic := dialogsValue
 	dialogCount := len(dynList(dialogsDynamic.Fields["dialogs"]))
 	var ownerPeer session.Peer
 	ownerFound := false
@@ -4795,12 +4739,8 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		return
 	}
 	start = time.Now()
-	send := tlgen.MethodMessagesSendMessage_FEF48F62{
-		FPeer10:     inputPeerUser(ownerPeer),
-		FMessage12:  "gtg-live U1 probe",
-		FRandomId13: int64(random[0])<<56 | int64(random[1])<<48 | int64(random[2])<<40 | int64(random[3])<<32 | int64(random[4])<<24 | int64(random[5])<<16 | int64(random[6])<<8 | int64(random[7]),
-	}
-	sendValue, sendErr := conn.Call(ctx, send.Request())
+	send := reqSendMessage(inputPeerUser(ownerPeer), "gtg-live U1 probe", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	sendValue, sendErr := conn.Call(ctx, send)
 	if sendErr != nil {
 		rep.add("U1", "send", fail, errDetail(sendErr), time.Since(start))
 		return
@@ -4818,8 +4758,8 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 
 	start = time.Now()
 	edited := "gtg-live U1 probe edited"
-	edit := tlgen.MethodMessagesEditMessage_B106E66C{FPeer4: inputPeerUser(ownerPeer), FId5: int32(messageID), FMessage6: &edited}
-	if _, editErr := conn.Call(ctx, edit.Request()); editErr != nil {
+	edit := reqEditMessage(inputPeerUser(ownerPeer), int32(messageID), edited)
+	if _, editErr := conn.Call(ctx, edit); editErr != nil {
 		rep.add("U1", "edit", fail, errDetail(editErr), time.Since(start))
 	} else {
 		rep.add("U1", "edit", pass, "messages.editMessage ok", time.Since(start))
@@ -4828,7 +4768,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	stateValue2, stateErr := conn.Invoke(ctx, "updates.getState", client.Params{})
 	echoPTS, echoQTS, echoDate := int32(pts), int32(qts), int32(date)
 	if stateErr == nil {
-		if p, q, d, _, ok := updateStateFields(stateValue2.Value()); ok {
+		if p, q, d, _, ok := updateStateFields(stateValue2); ok {
 			echoPTS, echoQTS, echoDate = p, q, d
 		}
 	}
@@ -4845,11 +4785,11 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 			time.Sleep(5 * time.Second)
 			continue
 		}
-		if ownerEchoFromDifference(diffValue.Value(), wanted) {
+		if ownerEchoFromDifference(diffValue, wanted) {
 			echoFound = true
 			break
 		}
-		if nextPTS, nextQTS, nextDate, ok := differenceState(diffValue.Value()); ok {
+		if nextPTS, nextQTS, nextDate, ok := differenceState(diffValue); ok {
 			echoPTS, echoQTS, echoDate = nextPTS, nextQTS, nextDate
 		}
 		time.Sleep(4 * time.Second)
@@ -4932,21 +4872,11 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 					return
 				}
 				callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-				_, err := managed.Call(callCtx, tlgen.MethodUploadSaveBigFilePart_DE7B673D{
-					FFileId1:         fileID,
-					FFilePart2:       part,
-					FFileTotalParts3: totalParts,
-					FBytes4:          buffer[:read],
-				}.Request())
+				_, err := managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:read]))
 				cancel()
 				if err != nil {
 					callCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
-					_, err = managed.Call(callCtx, tlgen.MethodUploadSaveBigFilePart_DE7B673D{
-						FFileId1:         fileID,
-						FFilePart2:       part,
-						FFileTotalParts3: totalParts,
-						FBytes4:          buffer[:read],
-					}.Request())
+					_, err = managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:read]))
 					cancel()
 				}
 				if err != nil {
@@ -4973,7 +4903,7 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 
 	media := tl.Dynamic{Name: "inputMediaUploadedDocument", Fields: map[string]any{
 		"flags":      int32(0),
-		"file":       tlgen.ConstructorInputFileBig_FA4F0BB5{FId1: fileID, FParts2: totalParts, FName3: filepath.Base(path)}.Dynamic(),
+		"file":       reqInputFileBig(fileID, totalParts, filepath.Base(path)),
 		"mime_type":  "application/gzip",
 		"attributes": []any{},
 	}}
@@ -4989,14 +4919,11 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 	var check tl.Dynamic
 	messageRef := tl.Dynamic{Name: "inputMessageID", Fields: map[string]any{"id": int32(sent.ID)}}
 	if peer.Kind == "channel" {
-		fetch := tlgen.NewMethodChannelsGetMessages_AD8C9A23()
-		fetch.FChannel1 = tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}
-		fetch.FId2 = []any{messageRef}
-		check, err = managed.Call(ctx, fetch.Request())
+		fetch := reqChannelGetMessages(tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}, messageRef)
+		check, err = managed.Call(ctx, fetch)
 	} else {
-		fetch := tlgen.NewMethodMessagesGetMessages_63C66506()
-		fetch.FId1 = []any{messageRef}
-		check, err = managed.Call(ctx, fetch.Request())
+		fetch := reqGetMessages(messageRef)
+		check, err = managed.Call(ctx, fetch)
 	}
 	if err != nil {
 		return fmt.Errorf("confirm: %w", err)
@@ -5014,13 +4941,11 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 	}
 	fmt.Printf("SENT message_id=%d chat=%d size=%d confirmed\n", sent.ID, sent.Chat.ID, size)
 	if peer.Kind == "channel" {
-		remove := tlgen.NewMethodChannelsDeleteMessages_84C1FD4E()
-		remove.FChannel1 = tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}
-		remove.FId2 = []any{int32(sent.ID)}
-		_, err = managed.Call(ctx, remove.Request())
+		remove := reqChannelDeleteMessages(tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}, int32(sent.ID))
+		_, err = managed.Call(ctx, remove)
 	} else {
-		remove := tlgen.MethodMessagesDeleteMessages_E58E95D2{FRevoke2: true, FId3: []any{int32(sent.ID)}}
-		_, err = managed.Call(ctx, remove.Request())
+		remove := reqDeleteMessages(true, int32(sent.ID))
+		_, err = managed.Call(ctx, remove)
 	}
 	if err != nil {
 		return fmt.Errorf("delete: %w", err)
@@ -5227,10 +5152,8 @@ func runL13(ctx context.Context, rep *report, bc *botapi.Client, live bool, vaul
 		for index := 0; index < parts; index++ {
 			startAt := index * chunk
 			endAt := min(startAt+chunk, len(data))
-			part := tlgen.MethodUploadSaveFilePart_B304A621{
-				FFileId1: fileID, FFilePart2: int32(index), FBytes3: data[startAt:endAt],
-			}
-			if _, partErr := connection.Call(ctx, part.Request()); partErr != nil {
+			part := reqSaveFilePart(fileID, int32(index), data[startAt:endAt])
+			if _, partErr := connection.Call(ctx, part); partErr != nil {
 				return tl.Dynamic{}, false
 			}
 		}
@@ -5241,9 +5164,7 @@ func runL13(ctx context.Context, rep *report, bc *botapi.Client, live bool, vaul
 			"md5_checksum": hex.EncodeToString(digest[:]),
 		}}, true
 	}
-	mtTextID := mtCall("mt-text", tlgen.MethodMessagesSendMessage_FEF48F62{
-		FPeer10: inputPeerFor(peer), FMessage12: "gtg-live L13 mt text", FRandomId13: randID(),
-	}.Request())
+	mtTextID := mtCall("mt-text", reqSendMessage(inputPeerFor(peer), "gtg-live L13 mt text", randID()))
 	if file, okFile := uploadFile(filepath.Join(mediaDir, "black.jpg")); okFile {
 		photoMedia := tl.Dynamic{Name: "inputMediaUploadedPhoto", Fields: map[string]any{
 			"flags": int32(0), "file": file,
@@ -5357,7 +5278,7 @@ func runPY1Export(ctx context.Context, rep *report, live bool, userVaultPath, ou
 		rep.add(step, "getSelf", fail, errDetail(getSelfErr), time.Since(start))
 		return
 	}
-	if items, ok := selfValue.Value().Fields["items"].([]any); ok && len(items) > 0 {
+	if items, ok := selfValue.Fields["items"].([]any); ok && len(items) > 0 {
 		if user, ok := items[0].(tl.Dynamic); ok {
 			userID, _ = dynInt64(user.Fields["id"])
 			isBot, _ = user.Fields["bot"].(bool)
@@ -5473,13 +5394,8 @@ func runL14(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	start = time.Now()
-	send := tlgen.MethodMessagesSendMedia_0330E77F{
-		FPeer9:      inputPeerUser(peer),
-		FMedia11:    media,
-		FMessage12:  "gtg-turbo lanes",
-		FRandomId13: int64(binary.BigEndian.Uint64(random[:])),
-	}
-	value, err := connection.Call(ctx, send.Request())
+	send := reqSendMedia(inputPeerUser(peer), media, "gtg-turbo lanes", int64(binary.BigEndian.Uint64(random[:])))
+	value, err := connection.Call(ctx, send)
 	if err != nil {
 		rep.add("L14", "send", fail, errDetail(err), time.Since(start))
 		return

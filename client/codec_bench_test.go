@@ -1,14 +1,15 @@
 package client
 
 import (
+	"github.com/i-execute/GTG/tl"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 )
 
 func BenchmarkRPCResultDecode(b *testing.B) {
-	schema := tlgen.Schema()
-	encoded, err := schema.Encode(tlgen.ConstructorError_C4B9F9BB{FCode1: 420, FText2: "FLOOD_WAIT_10"}.Dynamic())
+	schema := schema.BuiltinSchema()
+	encoded, err := schema.Encode(tl.Dynamic{Name: "error", Fields: map[string]any{"code": 420, "text": "FLOOD_WAIT_10"}})
 	if err != nil {
 		b.Fatal(err)
 	}

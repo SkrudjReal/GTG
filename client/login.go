@@ -11,6 +11,54 @@ import (
 	"github.com/i-execute/GTG/tl"
 )
 
+type Params = map[string]any
+
+func (x *Client) Invoke(ctx context.Context, name string, params Params) (tl.Dynamic, error) {
+	fields := make(map[string]any, len(params))
+	for key, value := range params {
+		converted, err := invokeValue(value)
+		if err != nil {
+			return tl.Dynamic{}, fmt.Errorf("%w: %s: %s: %v", ErrParam, name, key, err)
+		}
+		fields[key] = converted
+	}
+	return x.Call(ctx, tl.Dynamic{Name: name, Fields: fields})
+}
+
+func invokeValue(value any) (any, error) {
+	switch typed := value.(type) {
+	case map[string]any:
+		constructor, ok := typed["_"].(string)
+		if !ok {
+			return nil, fmt.Errorf("nested value without constructor marker")
+		}
+		fields := make(map[string]any, len(typed)-1)
+		for key, item := range typed {
+			if key == "_" {
+				continue
+			}
+			converted, err := invokeValue(item)
+			if err != nil {
+				return nil, err
+			}
+			fields[key] = converted
+		}
+		return tl.Dynamic{Name: constructor, Fields: fields}, nil
+	case []any:
+		items := make([]any, 0, len(typed))
+		for _, item := range typed {
+			converted, err := invokeValue(item)
+			if err != nil {
+				return nil, err
+			}
+			items = append(items, converted)
+		}
+		return items, nil
+	default:
+		return value, nil
+	}
+}
+
 // Login flow for a fresh user session: auth.sendCode → auth.signIn →
 // (optional) auth.checkPassword with the cloud-password SRP proof. All calls
 // go through the dynamic Invoke against the runtime schema.
@@ -31,11 +79,11 @@ func (x *Client) SendCode(ctx context.Context, phone string) (string, string, er
 	if err != nil {
 		return "", "", err
 	}
-	hash, _ := value.Value().Fields["phone_code_hash"].(string)
+	hash, _ := value.Fields["phone_code_hash"].(string)
 	if hash == "" {
 		return "", "", fmt.Errorf("%w: sendCode without phone_code_hash", ErrRPC)
 	}
-	sentType, _ := value.Value().Fields["type"].(tl.Dynamic)
+	sentType, _ := value.Fields["type"].(tl.Dynamic)
 	return hash, sentType.Name, nil
 }
 
@@ -64,7 +112,7 @@ func (x *Client) CheckPassword(ctx context.Context, password string) error {
 	if err != nil {
 		return err
 	}
-	fields := value.Value().Fields
+	fields := value.Fields
 	algoValue, _ := fields["current_algo"].(tl.Dynamic)
 	serverB, _ := fields["srp_B"].([]byte)
 	srpID, _ := fields["srp_id"].(int64)

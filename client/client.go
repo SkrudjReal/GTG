@@ -14,12 +14,13 @@ import (
 	"sync/atomic"
 
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
-	"github.com/i-execute/GTG/telegram/typed"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
 var ErrRPC = errors.New("gtg: RPC response rejected")
+
+var ErrParam = errors.New("gtg: invalid request parameter")
 
 type Transport uint8
 
@@ -75,7 +76,6 @@ type Client struct {
 	session       *bootstrap.EncryptedSession
 	schema        atomic.Pointer[tl.Schema]
 	layer         atomic.Int32
-	typed         *typed.Registry
 	apiID         int
 	apiHash       []byte
 	deviceModel   string
@@ -111,14 +111,9 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	registry, err := typed.NewRegistry(typed.Limits{})
-	if err != nil {
-		_ = session.Close()
-		return nil, err
-	}
-	client := &Client{session: session, typed: registry, apiID: config.APIID, apiHash: append([]byte(nil), config.APIHash...), deviceModel: config.DeviceModel, systemVersion: config.SystemVersion, appVersion: config.AppVersion, language: config.Language}
-	client.schema.Store(tlgen.Schema())
-	client.layer.Store(int32(tlgen.Layer))
+	client := &Client{session: session, apiID: config.APIID, apiHash: append([]byte(nil), config.APIHash...), deviceModel: config.DeviceModel, systemVersion: config.SystemVersion, appVersion: config.AppVersion, language: config.Language}
+	client.schema.Store(schema.BuiltinSchema())
+	client.layer.Store(int32(schema.BuiltinLayer()))
 	return client, nil
 }
 
@@ -199,19 +194,19 @@ func (x *Client) initialize(ctx context.Context) error {
 	if language == "" {
 		language = "en"
 	}
-	query := tlgen.NewMethodHelpGetConfig_C4F9186B().Request()
-	connection := tlgen.MethodInitConnection_C1CD5EA9{
-		FFlags1:          0,
-		FApiId2:          int32(x.apiID),
-		FDeviceModel3:    device,
-		FSystemVersion4:  system,
-		FAppVersion5:     version,
-		FSystemLangCode6: language,
-		FLangPack7:       "",
-		FLangCode8:       language,
-		FQuery11:         query,
-	}.Request()
-	wrapped := tlgen.MethodInvokeWithLayer_DA9B0D0D{FLayer1: int32(x.ActiveLayer()), FQuery2: connection}.Request()
+	query := tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}
+	connection := tl.Dynamic{Name: "initConnection", Fields: map[string]any{
+		"flags":            int32(0),
+		"api_id":           int32(x.apiID),
+		"device_model":     device,
+		"system_version":   system,
+		"app_version":      version,
+		"system_lang_code": language,
+		"lang_pack":        "",
+		"lang_code":        language,
+		"query":            query,
+	}}
+	wrapped := tl.Dynamic{Name: "invokeWithLayer", Fields: map[string]any{"layer": int32(x.ActiveLayer()), "query": connection}}
 	_, err := x.callRaw(ctx, wrapped)
 	if err == nil {
 		x.initialized = true
@@ -236,12 +231,12 @@ func (x *Client) AuthorizeBot(ctx context.Context, token []byte) (tl.Dynamic, er
 	if x.apiID <= 0 || x.apiID > math.MaxInt32 {
 		return tl.Dynamic{}, ErrRPC
 	}
-	request := tlgen.MethodAuthImportBotAuthorization_67A3FF2C{
-		FFlags1:        0,
-		FApiId2:        int32(x.apiID),
-		FApiHash3:      string(x.apiHash),
-		FBotAuthToken4: string(token),
-	}.Request()
+	request := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{
+		"flags":          int32(0),
+		"api_id":         int32(x.apiID),
+		"api_hash":       string(x.apiHash),
+		"bot_auth_token": string(token),
+	}}
 	result, err := x.callRaw(ctx, request)
 	if err == nil {
 		clear(x.apiHash)
@@ -251,8 +246,8 @@ func (x *Client) AuthorizeBot(ctx context.Context, token []byte) (tl.Dynamic, er
 }
 
 func (x *Client) GetMe(ctx context.Context) (tl.Dynamic, error) {
-	self := tlgen.NewConstructorInputUserSelf_F7C1B13F().Dynamic()
-	return x.Call(ctx, tlgen.MethodUsersGetFullUser_B60F5918{FId1: self}.Request())
+	self := tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}
+	return x.Call(ctx, tl.Dynamic{Name: "users.getFullUser", Fields: map[string]any{"id": self}})
 }
 
 func (x *Client) callRaw(ctx context.Context, request tl.Dynamic) (tl.Dynamic, error) {

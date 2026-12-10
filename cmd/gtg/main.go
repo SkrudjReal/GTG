@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/schema"
 )
 
@@ -69,8 +68,8 @@ func newStore(cacheDir string) (*schema.DesktopStore, error) {
 
 func validateOptions(allowLower bool) schema.ValidateOptions {
 	return schema.ValidateOptions{
-		BuiltinLayer: tlgen.Layer,
-		BuiltinDecls: len(tlgen.Schema().Declarations()),
+		BuiltinLayer: schema.BuiltinLayer(),
+		BuiltinDecls: len(schema.BuiltinSchema().Declarations()),
 		AllowLower:   allowLower,
 	}
 }
@@ -111,9 +110,9 @@ func runDiff(cacheDir string) error {
 	if err != nil {
 		return err
 	}
-	report := schema.DiffSchemas(cacheSchema, tlgen.Schema())
+	report := schema.DiffSchemas(cacheSchema, schema.BuiltinSchema())
 	report.CacheLayer = bundle.Meta.Layer
-	report.BuiltinLayer = tlgen.Layer
+	report.BuiltinLayer = schema.BuiltinLayer()
 	fmt.Println(report.Summary())
 	for _, line := range report.Examples(10) {
 		fmt.Println(line)

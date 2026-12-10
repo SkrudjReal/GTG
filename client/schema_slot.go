@@ -1,19 +1,19 @@
 package client
 
 import (
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/tlpack"
 )
 
 func (x *Client) schemaNow() *tl.Schema {
 	if x == nil {
-		return tlgen.Schema()
+		return schema.BuiltinSchema()
 	}
 	if value := x.schema.Load(); value != nil {
 		return value
 	}
-	return tlgen.Schema()
+	return schema.BuiltinSchema()
 }
 
 func (x *Client) ActiveSchema() *tl.Schema {
@@ -22,11 +22,11 @@ func (x *Client) ActiveSchema() *tl.Schema {
 
 func (x *Client) ActiveLayer() int {
 	if x == nil {
-		return tlgen.Layer
+		return schema.BuiltinLayer()
 	}
 	layer := int(x.layer.Load())
 	if layer <= 0 {
-		return tlgen.Layer
+		return schema.BuiltinLayer()
 	}
 	return layer
 }

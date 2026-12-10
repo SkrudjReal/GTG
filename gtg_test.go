@@ -5,22 +5,32 @@ import (
 	"testing"
 
 	"github.com/i-execute/GTG/runtime"
-	"github.com/i-execute/GTG/telegram/typed"
-	"github.com/i-execute/GTG/telegram/typed/auth"
-	"github.com/i-execute/GTG/telegram/typed/base00"
-	"github.com/i-execute/GTG/telegram/typed/messages01"
+	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
-type fakeCaller struct{ values []typed.Value }
+type fakeCaller struct {
+	names  []string
+	fields []map[string]tlpack.Value
+}
 
-func (x *fakeCaller) CallTyped(_ context.Context, value typed.Value) (typed.Value, error) {
-	x.values = append(x.values, value)
-	return &base00.ConstructorUserEmpty_D3BC4B7A{FId1: 1}, nil
+func (x *fakeCaller) CallObject(_ context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
+	x.names = append(x.names, name)
+	x.fields = append(x.fields, fields)
+	reg, err := currentRegistry()
+	if err != nil {
+		return nil, err
+	}
+	object, err := tlpack.FromDynamic(reg, tl.Dynamic{Name: "userEmpty", Fields: map[string]any{"id": int32(1)}})
+	if err != nil {
+		return nil, err
+	}
+	return object, nil
 }
 
 func (*fakeCaller) Close() error { return nil }
 
-func TestBotUsesTypedRequests(t *testing.T) {
+func TestBotUsesObjectRequests(t *testing.T) {
 	caller := &fakeCaller{}
 	bot, err := NewBot(WithTransport(MTProto), WithMTProto(caller), WithBotToken("test-token"), WithAPI(1, "test-hash"))
 	if err != nil {
@@ -29,14 +39,28 @@ func TestBotUsesTypedRequests(t *testing.T) {
 	if _, err := bot.Authorize(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := caller.values[0].(*auth.MethodAuthImportBotAuthorization_67A3FF2C); !ok {
-		t.Fatal("authorization request")
+	if caller.names[0] != "auth.importBotAuthorization" {
+		t.Fatalf("authorization request: %s", caller.names[0])
 	}
-	peer := &base00.ConstructorInputPeerUser_DDE8A54C{FUserId1: 1, FAccessHash2: 2}
+	if token, _ := caller.fields[0]["bot_auth_token"].String(); token != "test-token" {
+		t.Fatal("authorization token")
+	}
+	peerRegistry, err := currentRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerObject, err := tlpack.FromDynamic(peerRegistry, tl.Dynamic{Name: "inputPeerUser", Fields: map[string]any{"user_id": int64(1), "access_hash": int64(2)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := tlpack.VObject(peerObject)
 	if _, err := bot.Send(context.Background(), peer, runtime.Plain("hello")); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := caller.values[1].(*messages01.MethodMessagesSendMessage_FEF48F62); !ok {
-		t.Fatal("send request")
+	if caller.names[1] != "messages.sendMessage" {
+		t.Fatalf("send request: %s", caller.names[1])
+	}
+	if message, _ := caller.fields[1]["message"].String(); message != "hello" {
+		t.Fatal("send message text")
 	}
 }

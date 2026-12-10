@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -276,7 +276,7 @@ func valJSON(value any) (any, bool) {
 }
 
 func main() {
-	schema := tlgen.Schema()
+	schema := schema.BuiltinSchema()
 	decls := schema.Declarations()
 	rng := &lcg{state: 0x9e3779b97f4a7c15}
 	g := &generator{rng: rng, byUnion: map[string][]tl.Declaration{}}

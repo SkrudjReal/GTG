@@ -7,7 +7,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 )
 
 func TestLiveDesktopValidate(t *testing.T) {
@@ -23,8 +23,8 @@ func TestLiveDesktopValidate(t *testing.T) {
 		t.Fatalf("fetch: %v", err)
 	}
 	report, value, err := Validate(context.Background(), bundle, ValidateOptions{
-		BuiltinLayer:    tlgen.Layer,
-		BuiltinDecls:    len(tlgen.Schema().Declarations()),
+		BuiltinLayer:    schema.BuiltinLayer(),
+		BuiltinDecls:    len(schema.BuiltinSchema().Declarations()),
 		MinCRCRatio:     0.70,
 		MinDeclarations: 1000,
 	})
@@ -37,7 +37,7 @@ func TestLiveDesktopValidate(t *testing.T) {
 	if value == nil {
 		t.Fatal("nil schema")
 	}
-	if report.Layer < tlgen.Layer {
+	if report.Layer < schema.BuiltinLayer() {
 		t.Fatal("layer below builtin")
 	}
 }

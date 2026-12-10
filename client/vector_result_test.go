@@ -4,11 +4,11 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 )
 
 func TestDecodeRPCResultRootVector(t *testing.T) {
-	schema := tlgen.Schema()
+	schema := schema.BuiltinSchema()
 	payload := make([]byte, 12)
 	binary.LittleEndian.PutUint32(payload[0:], 0x1cb5c415)
 	binary.LittleEndian.PutUint32(payload[4:], 1)

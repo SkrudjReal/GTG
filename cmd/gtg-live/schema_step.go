@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/client"
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/schema"
 )
 
@@ -17,8 +16,8 @@ func schemaCacheDir(vaultPath string) string {
 
 func schemaValidateOptions() schema.ValidateOptions {
 	return schema.ValidateOptions{
-		BuiltinLayer: tlgen.Layer,
-		BuiltinDecls: len(tlgen.Schema().Declarations()),
+		BuiltinLayer: schema.BuiltinLayer(),
+		BuiltinDecls: schema.BuiltinDeclarations(),
 	}
 }
 
@@ -26,8 +25,8 @@ func resolveSchema(ctx context.Context, vaultPath, modeOverride string, refresh 
 	dir := schemaCacheDir(vaultPath)
 	mode := schema.ModeFromDirOr(dir, modeOverride)
 	if mode == schema.ModePinned {
-		return &schema.Accepted{Schema: tlgen.Schema(), Layer: tlgen.Layer},
-			schema.Report{Layer: tlgen.Layer, BuiltinLayer: tlgen.Layer, Declarations: len(tlgen.Schema().Declarations()), CRCRatio: 1}, mode, nil
+		return &schema.Accepted{Schema: schema.BuiltinSchema(), Layer: schema.BuiltinLayer()},
+			schema.Report{Layer: schema.BuiltinLayer(), BuiltinLayer: schema.BuiltinLayer(), Declarations: schema.BuiltinDeclarations(), CRCRatio: 1}, mode, nil
 	}
 	store, err := schema.NewDesktop(schema.DesktopOptions{Dir: dir})
 	if err != nil {
@@ -46,7 +45,7 @@ func resolveSchema(ctx context.Context, vaultPath, modeOverride string, refresh 
 	if err != nil {
 		return nil, report, mode, err
 	}
-	merged, err := schema.Merge(cacheSchema, tlgen.Schema())
+	merged, err := schema.Merge(cacheSchema, schema.BuiltinSchema())
 	if err != nil {
 		return nil, report, mode, err
 	}
@@ -79,9 +78,9 @@ func runS1(ctx context.Context, rep *report, vaultPath, modeOverride string) {
 		if storeErr == nil {
 			if bundle, loadErr := store.Load(); loadErr == nil {
 				if cacheSchema, buildErr := schema.BuildSchema(bundle.API, bundle.MTProto); buildErr == nil {
-					diff := schema.DiffSchemas(cacheSchema, tlgen.Schema())
+					diff := schema.DiffSchemas(cacheSchema, schema.BuiltinSchema())
 					diff.CacheLayer = bundle.Meta.Layer
-					diff.BuiltinLayer = tlgen.Layer
+					diff.BuiltinLayer = schema.BuiltinLayer()
 					detail += " | " + diff.Summary()
 				}
 			}
@@ -95,12 +94,12 @@ func applySchemaToClient(connection *client.Client, vaultPath, modeOverride stri
 	defer cancel()
 	accepted, _, mode, err := resolveSchema(ctx, vaultPath, modeOverride, false)
 	if err != nil || accepted == nil {
-		rep.add(step, "schema", skip, fmt.Sprintf("mode=%s builtin layer=%d (%v)", schema.ModeFromDirOr(schemaCacheDir(vaultPath), modeOverride), tlgen.Layer, err), 0)
-		return tlgen.Layer
+		rep.add(step, "schema", skip, fmt.Sprintf("mode=%s builtin layer=%d (%v)", schema.ModeFromDirOr(schemaCacheDir(vaultPath), modeOverride), schema.BuiltinLayer(), err), 0)
+		return schema.BuiltinLayer()
 	}
 	if err := connection.SetSchema(accepted.Schema, accepted.Layer); err != nil {
-		rep.add(step, "schema", skip, fmt.Sprintf("apply rejected (%v), builtin layer=%d", err, tlgen.Layer), 0)
-		return tlgen.Layer
+		rep.add(step, "schema", skip, fmt.Sprintf("apply rejected (%v), builtin layer=%d", err, schema.BuiltinLayer()), 0)
+		return schema.BuiltinLayer()
 	}
 	rep.add(step, "schema", pass, fmt.Sprintf("mode=%s layer=%d", mode, accepted.Layer), 0)
 	return connection.ActiveLayer()

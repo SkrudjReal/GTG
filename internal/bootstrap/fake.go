@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/core"
-	"github.com/i-execute/GTG/internal/tlgen"
+	gtgschema "github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -111,7 +111,7 @@ type FakeServer struct {
 }
 
 func (x *FakeServer) Push(value tl.Dynamic) error {
-	body, err := tlgen.Schema().Encode(value)
+	body, err := gtgschema.BuiltinSchema().Encode(value)
 	if err != nil {
 		return err
 	}
@@ -183,7 +183,7 @@ func (x *FakeServer) requestSchema() *tl.Schema {
 	if schema := x.schema.Load(); schema != nil {
 		return schema
 	}
-	return tlgen.Schema()
+	return gtgschema.BuiltinSchema()
 }
 
 func (x *FakeServer) SetHandler(handler FakeHandler) {
@@ -762,7 +762,7 @@ func (x *FakeServer) dispatch(connection *Connection, session [8]byte, outer uin
 		return x.sendDynamic(connection, session, response)
 	}
 	if x.FloodOnce.Swap(false) {
-		payload, err := tlgen.Schema().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
+		payload, err := gtgschema.BuiltinSchema().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
 			"error_code":    int32(420),
 			"error_message": "FLOOD_WAIT_1",
 		}})
@@ -825,7 +825,7 @@ func (x *FakeServer) dispatch(connection *Connection, session [8]byte, outer uin
 			"unique_id":    int64(0),
 			"server_salt":  int64(binary.LittleEndian.Uint64(salt[:])),
 		}}
-		encoded, encodeErr := tlgen.Schema().Encode(sessionCreated)
+		encoded, encodeErr := gtgschema.BuiltinSchema().Encode(sessionCreated)
 		if encodeErr != nil {
 			return encodeErr
 		}
@@ -845,7 +845,7 @@ func (x *FakeServer) currentSalt() []byte {
 }
 
 func (x *FakeServer) sendDynamic(connection *Connection, session [8]byte, value tl.Dynamic) error {
-	body, err := tlgen.Schema().Encode(value)
+	body, err := gtgschema.BuiltinSchema().Encode(value)
 	if err != nil {
 		return err
 	}
@@ -918,7 +918,7 @@ func fakeUnwrap(value tl.Dynamic) tl.Dynamic {
 }
 
 func fakeDefaultResult(name string) ([]byte, error) {
-	schema := tlgen.Schema()
+	schema := gtgschema.BuiltinSchema()
 	if name == "users.getUsers" {
 		return fakeUserVector(42)
 	}
@@ -958,7 +958,7 @@ func FakeDefaultResult(name string) ([]byte, error) {
 }
 
 func FakeDynamic(name string, overrides map[string]any) (tl.Dynamic, error) {
-	value, err := fakeDynamic(tlgen.Schema(), name)
+	value, err := fakeDynamic(gtgschema.BuiltinSchema(), name)
 	if err != nil {
 		return tl.Dynamic{}, err
 	}
@@ -994,7 +994,7 @@ func FakeUpdateNewMessage(id int32, userID int64, text string) (tl.Dynamic, erro
 }
 
 func fakeUserVector(id int64) ([]byte, error) {
-	schema := tlgen.Schema()
+	schema := gtgschema.BuiltinSchema()
 	user, err := fakeDynamic(schema, "user")
 	if err != nil {
 		return nil, err

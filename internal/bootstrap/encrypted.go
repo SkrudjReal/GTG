@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -277,7 +277,7 @@ func (x *EncryptedSession) readWithID() ([]byte, uint64, error) {
 }
 
 func (x *EncryptedSession) ack(messageID uint64) {
-	body, err := tlgen.Schema().Encode(tl.Dynamic{Name: "msgs_ack", Fields: map[string]any{"msg_ids": []any{int64(messageID)}}})
+	body, err := schema.BuiltinSchema().Encode(tl.Dynamic{Name: "msgs_ack", Fields: map[string]any{"msg_ids": []any{int64(messageID)}}})
 	if err != nil {
 		return
 	}

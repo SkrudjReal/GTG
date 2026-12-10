@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tlpack"
 )
 
@@ -19,7 +19,7 @@ func registryNow() *tlpack.Registry {
 		return reg
 	}
 	defaultRegistryOnce.Do(func() {
-		reg, err := tlpack.Compile(tlgen.Schema().Declarations())
+		reg, err := tlpack.Compile(schema.BuiltinSchema().Declarations())
 		if err == nil {
 			defaultRegistry = reg
 			tlpack.Set(reg)

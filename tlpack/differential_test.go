@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 )
 
 func objectFromJSON(reg *Registry, plan *Plan, raw map[string]any) (*Object, bool) {
@@ -146,7 +146,7 @@ func TestDifferentialOracle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decls := tlgen.Schema().Declarations()
+	decls := schema.BuiltinSchema().Declarations()
 	reg, err := Compile(decls)
 	if err != nil {
 		t.Fatal(err)

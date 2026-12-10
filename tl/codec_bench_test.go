@@ -5,13 +5,13 @@ package tl_test
 import (
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
 func BenchmarkGeneratedCodec(b *testing.B) {
-	schema := tlgen.Schema()
-	input := tlgen.ConstructorError_C4B9F9BB{FCode1: 400, FText2: "FLOOD_WAIT_10"}.Dynamic()
+	schema := schema.BuiltinSchema()
+	input := tl.Dynamic{Name: "error", Fields: map[string]any{"code": 400, "text": "FLOOD_WAIT_10"}}
 	encoded, err := schema.Encode(input)
 	if err != nil {
 		b.Fatal(err)

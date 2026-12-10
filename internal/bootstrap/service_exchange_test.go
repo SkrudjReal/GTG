@@ -3,11 +3,12 @@ package bootstrap
 import (
 	"context"
 	"encoding/binary"
+	"github.com/i-execute/GTG/tl"
 	"net"
 	"testing"
 	"time"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 )
 
 func TestExchangeServiceFramesReorderedDuplicateAndRetry(t *testing.T) {
@@ -172,7 +173,11 @@ func serviceBadSalt(requestID uint64, salt uint64) []byte {
 }
 
 func serviceFutureSalts() ([]byte, error) {
-	return tlgen.Schema().Encode(tlgen.ConstructorFutureSalts_AE500895{FReqMsgId1: 1, FNow2: 10, FSalts3: []any{tlgen.ConstructorFutureSalt_0949D9DC{FValidSince1: 10, FValidUntil2: 20, FSalt3: 17}.Dynamic()}}.Dynamic())
+	return schema.BuiltinSchema().Encode(tl.Dynamic{Name: "future_salts", Fields: map[string]any{
+		"req_msg_id": int64(1),
+		"now":        int32(10),
+		"salts":      []any{tl.Dynamic{Name: "future_salt", Fields: map[string]any{"valid_since": int32(10), "valid_until": int32(20), "salt": int64(17)}}},
+	}})
 }
 
 func serviceRPCResult(requestID uint64) []byte {

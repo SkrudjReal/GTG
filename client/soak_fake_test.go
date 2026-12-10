@@ -13,7 +13,6 @@ import (
 	"github.com/i-execute/GTG/core"
 	"github.com/i-execute/GTG/entities"
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/runtime"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/updates"
@@ -76,12 +75,7 @@ func TestSoakFakeGoleak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("managed: %v", err)
 	}
-	authorize := tlgen.MethodAuthImportBotAuthorization_67A3FF2C{
-		FFlags1:        0,
-		FApiId2:        7,
-		FApiHash3:      "api-hash",
-		FBotAuthToken4: "token",
-	}.Request()
+	authorize := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{"flags": 0, "api_id": 7, "api_hash": "api-hash", "bot_auth_token": "token"}}
 	if value, err := managed.Call(ctx, authorize); err != nil || value.Name != "auth.authorization" {
 		t.Fatalf("authorize: %v %v", err, value)
 	}
