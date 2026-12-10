@@ -6,7 +6,6 @@ import (
 	"math"
 
 	"github.com/i-execute/GTG/entities"
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -24,12 +23,15 @@ func NewTelegramFetcher(caller Caller, cache *entities.Cache) Fetcher {
 		if from.PTS > math.MaxInt32 || from.QTS > math.MaxInt32 || from.Date > math.MaxInt32 {
 			return Difference{}, ErrTelegramDifference
 		}
-		request := tlgen.MethodUpdatesGetDifference_19C2F763{
-			FFlags1: 0,
-			FPts2:   int32(from.PTS),
-			FDate5:  int32(from.Date),
-			FQts6:   int32(from.QTS),
-		}.Request()
+		request := tl.Dynamic{
+			Name: "updates.getDifference",
+			Fields: map[string]any{
+				"flags": int32(0),
+				"pts":   int32(from.PTS),
+				"date":  int32(from.Date),
+				"qts":   int32(from.QTS),
+			},
+		}
 		value, err := caller.Call(ctx, request)
 		if err != nil {
 			return Difference{}, err
@@ -90,7 +92,7 @@ func telegramDifference(ctx context.Context, caller Caller, value tl.Dynamic, fr
 }
 
 func telegramState(ctx context.Context, caller Caller) (Difference, error) {
-	value, err := caller.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request())
+	value, err := caller.Call(ctx, tl.Dynamic{Name: "updates.getState", Fields: map[string]any{}})
 	if err != nil {
 		return Difference{}, err
 	}

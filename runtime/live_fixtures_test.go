@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 )
 
 func TestLiveCaptureFixtures(t *testing.T) {
@@ -79,7 +79,7 @@ func TestLiveCaptureFixtures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
-		media, _, err := tlgen.Schema().Decode(raw)
+		media, _, err := schema.Builtin().Decode(raw)
 		if err != nil {
 			t.Fatalf("%s: decode media: %v", file, err)
 		}

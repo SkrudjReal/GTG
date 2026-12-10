@@ -5,13 +5,13 @@ package tl_test
 import (
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
 func FuzzFullGeneratedDynamicDecode(f *testing.F) {
-	schema := tlgen.Schema()
-	for _, declaration := range schema.Declarations() {
+	s := schema.Builtin()
+	for _, declaration := range s.Declarations() {
 		seed := make([]byte, 4)
 		seed[0] = byte(declaration.Constructor)
 		seed[1] = byte(declaration.Constructor >> 8)
@@ -23,6 +23,6 @@ func FuzzFullGeneratedDynamicDecode(f *testing.F) {
 		if len(input) > 1<<20 {
 			t.Skip()
 		}
-		_, _, _ = schema.DecodeWithLimits(input, tl.Limits{MaxInput: 1 << 20, MaxBytes: 1 << 18, MaxVector: 4096, MaxDepth: 16})
+		_, _, _ = s.DecodeWithLimits(input, tl.Limits{MaxInput: 1 << 20, MaxBytes: 1 << 18, MaxVector: 4096, MaxDepth: 16})
 	})
 }

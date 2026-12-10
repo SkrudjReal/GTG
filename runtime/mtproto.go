@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/entities"
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/updates"
 )
@@ -122,16 +122,21 @@ func (x *MTProtoAdapter) Send(ctx context.Context, chatID int64, text FormattedT
 	if _, err := rand.Read(randomID[:]); err != nil {
 		return err
 	}
-	request := tlgen.MethodMessagesSendMessage_FEF48F62{FPeer10: peer, FMessage12: text.Text, FRandomId13: int64(binary.LittleEndian.Uint64(randomID[:]))}
+	fields := map[string]any{
+		"flags":     int32(0),
+		"peer":      peer,
+		"message":   text.Text,
+		"random_id": int64(binary.LittleEndian.Uint64(randomID[:])),
+	}
 	if len(text.Entities) != 0 {
-		entities, err := mtEntities(text.Entities)
+		ents, err := mtEntities(text.Entities)
 		if err != nil {
 			return err
 		}
-		request.FFlags1 |= 1 << 3
-		request.FEntities15 = &entities
+		fields["flags"] = int32(1 << 3)
+		fields["entities"] = ents
 	}
-	_, err := x.caller.Call(ctx, request.Request())
+	_, err := x.caller.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
 	return err
 }
 
@@ -276,13 +281,13 @@ func decodeMTProtoMessage(value tl.Dynamic) *Message {
 		if action, ok := value.Fields["action"].(tl.Dynamic); ok {
 			message.Media = &Media{Kind: KindService, Source: action}
 		}
-		if encoded, err := tlgen.Schema().Encode(value); err == nil {
+		if encoded, err := schema.Builtin().Encode(value); err == nil {
 			message.Raw = encoded
 		}
 		return message
 	}
 	applyMTProtoFields(message, value)
-	if encoded, err := tlgen.Schema().Encode(value); err == nil {
+	if encoded, err := schema.Builtin().Encode(value); err == nil {
 		message.Raw = encoded
 	}
 	return message

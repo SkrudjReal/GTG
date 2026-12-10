@@ -5,21 +5,21 @@ package tl_test
 import (
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
 func BenchmarkGeneratedCodec(b *testing.B) {
-	schema := tlgen.Schema()
-	input := tlgen.ConstructorError_C4B9F9BB{FCode1: 400, FText2: "FLOOD_WAIT_10"}.Dynamic()
-	encoded, err := schema.Encode(input)
+	s := schema.Builtin()
+	input := tl.Dynamic{Name: "error", Fields: map[string]any{"code": int32(400), "text": "FLOOD_WAIT_10"}}
+	encoded, err := s.Encode(input)
 	if err != nil {
 		b.Fatal(err)
 	}
 	b.Run("encode", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			value, err := schema.Encode(input)
+			value, err := s.Encode(input)
 			if err != nil {
 				b.Fatal(err)
 			}
@@ -29,7 +29,7 @@ func BenchmarkGeneratedCodec(b *testing.B) {
 	b.Run("decode_owned", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			value, unknown, err := schema.Decode(encoded)
+			value, unknown, err := s.Decode(encoded)
 			if err != nil || unknown != nil {
 				b.Fatal(err)
 			}
@@ -39,7 +39,7 @@ func BenchmarkGeneratedCodec(b *testing.B) {
 	b.Run("decode_borrowed", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			value, unknown, err := schema.DecodeZeroCopy(encoded)
+			value, unknown, err := s.DecodeZeroCopy(encoded)
 			if err != nil || unknown != nil {
 				b.Fatal(err)
 			}

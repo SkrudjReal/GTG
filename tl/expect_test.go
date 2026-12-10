@@ -4,17 +4,17 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
 func TestDecodeExpectRootVector(t *testing.T) {
-	schema := tlgen.Schema()
+	s := schema.Builtin()
 	longs := make([]byte, 16)
 	binary.LittleEndian.PutUint32(longs[0:], 0x1cb5c415)
 	binary.LittleEndian.PutUint32(longs[4:], 1)
 	binary.LittleEndian.PutUint64(longs[8:], 42)
-	value, unknown, err := schema.DecodeExpect(longs, "Vector<long>")
+	value, unknown, err := s.DecodeExpect(longs, "Vector<long>")
 	if err != nil || unknown != nil {
 		t.Fatalf("long vector decode failed: %v %v", err, unknown)
 	}
@@ -26,7 +26,7 @@ func TestDecodeExpectRootVector(t *testing.T) {
 	binary.LittleEndian.PutUint32(boxed[0:], 0x1cb5c415)
 	binary.LittleEndian.PutUint32(boxed[4:], 1)
 	binary.LittleEndian.PutUint32(boxed[8:], 0x997275b5)
-	value, unknown, err = schema.DecodeExpect(boxed, "Vector<Bool>")
+	value, unknown, err = s.DecodeExpect(boxed, "Vector<Bool>")
 	if err != nil || unknown != nil {
 		t.Fatalf("boxed vector decode failed: %v %v", err, unknown)
 	}
@@ -40,10 +40,10 @@ func TestDecodeExpectRootVector(t *testing.T) {
 	}
 	trailing := append([]byte(nil), boxed...)
 	trailing = append(trailing, 0)
-	if _, _, err := schema.DecodeExpect(trailing, "Vector<Bool>"); err == nil {
+	if _, _, err := s.DecodeExpect(trailing, "Vector<Bool>"); err == nil {
 		t.Fatal("trailing bytes accepted")
 	}
-	if _, _, err := schema.DecodeExpect(boxed[:8], "Vector<Bool>"); err == nil {
+	if _, _, err := s.DecodeExpect(boxed[:8], "Vector<Bool>"); err == nil {
 		t.Fatal("truncated vector accepted")
 	}
 }

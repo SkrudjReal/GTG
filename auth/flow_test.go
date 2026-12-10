@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -48,14 +47,17 @@ func TestFlowPasswordRejectsUnsupportedParameters(t *testing.T) {
 	algorithm := tl.Dynamic{Name: "passwordKdfAlgoUnknown", Fields: map[string]any{}}
 	public := []byte{1}
 	id := int64(3)
-	caller := &flowCaller{result: tlgen.ConstructorAccountPassword_957B50FB{
-		FHasPassword4:    true,
-		FCurrentAlgo5:    &algorithm,
-		FSrpB6:           &public,
-		FSrpId7:          &id,
-		FNewAlgo10:       tl.Dynamic{Name: "passwordKdfAlgoUnknown", Fields: map[string]any{}},
-		FNewSecureAlgo11: tl.Dynamic{Name: "securePasswordKdfAlgoUnknown", Fields: map[string]any{}},
-	}.Dynamic()}
+	caller := &flowCaller{result: tl.Dynamic{
+		Name: "account.password",
+		Fields: map[string]any{
+			"has_password":    true,
+			"current_algo":    algorithm,
+			"srp_B":           public,
+			"srp_id":          id,
+			"new_algo":        tl.Dynamic{Name: "passwordKdfAlgoUnknown", Fields: map[string]any{}},
+			"new_secure_algo": tl.Dynamic{Name: "securePasswordKdfAlgoUnknown", Fields: map[string]any{}},
+		},
+	}}
 	flow, err := NewFlow(caller, 123, []byte("api-hash"))
 	if err != nil {
 		t.Fatal(err)
