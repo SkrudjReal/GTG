@@ -1121,6 +1121,13 @@ force-push, no tags by agent.
   derives flag bits from presence). No tlgen imports remain in runtime.
   Full suite green incl. client e2e. Migration of updates/auth/api/
   runtime complete; live tests L1/L2/L5/L7 next.
+- Stage 4.3 — live battery BLOCKED externally: supplied bot token is
+  revoked server-side (Bot API 401 on getMe incl. direct curl) and the bot
+  session key came back SESSION_REVOKED; MTProto connectivity is fine
+  (Telegram answered; refusal is authentication). New bots forbidden by
+  rules, so live steps L1/L2/L5/L7/L8/L13 + group/channel sends are parked
+  with exact rerun commands in docs/LIVE.md (needs one fresh token). Unit
+  suite green. Continuing: 4U crypto agility, 4T, 4S, 5-7.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):
