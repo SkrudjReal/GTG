@@ -1113,6 +1113,14 @@ force-push, no tags by agent.
   `entities.InputPeerObject` builds input peers from the hot registry
   (legacy Dynamic InputPeer kept for runtime). Tests green. Next: runtime
   (media + mtproto send path), then live tests L1/L2/L5/L7 + media matrix.
+- Stage 4.2 slice E — package `runtime` migrated off generated code:
+  MTProtoAdapter.Send speaks CallObject (input peers + messageEntity
+  objects from the hot registry); message Raw re-encoded via new
+  transitional `tlpack.FromDynamic` (Dynamic->object->bytes, no generated
+  registry); media_send request builders hand-built (legacy encoder
+  derives flag bits from presence). No tlgen imports remain in runtime.
+  Full suite green incl. client e2e. Migration of updates/auth/api/
+  runtime complete; live tests L1/L2/L5/L7 next.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):

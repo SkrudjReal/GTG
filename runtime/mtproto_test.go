@@ -16,6 +16,8 @@ import (
 
 const mtprotoFixtureSchema = `
 peerUser#59511722 user_id:long = Peer;
+inputPeerUser#dde31ef3 user_id:long access_hash:long = InputPeer;
+messageEntityBold#666559d3 offset:int length:int = MessageEntity;
 message#7600b9d3 flags:# id:int peer_id:Peer from_id:flags.8?Peer date:int message:string = Message;
 updateNewMessage#1f2b0afd message:Message pts:int pts_count:int = Update;
 user#d165f6b2 flags:# min:flags.10?true id:long access_hash:flags.0?long username:flags.2?string phone:flags.4?string = User;
@@ -85,7 +87,13 @@ type fakeMTProtoCaller struct {
 	difference *tlpack.Object
 	state      *tlpack.Object
 	calls      []tl.Dynamic
+	objects    []fakeMTRequest
 	authorized bool
+}
+
+type fakeMTRequest struct {
+	name   string
+	fields map[string]tlpack.Value
 }
 
 func (x *fakeMTProtoCaller) Call(ctx context.Context, value tl.Dynamic) (tl.Dynamic, error) {
@@ -98,10 +106,14 @@ func (x *fakeMTProtoCaller) Call(ctx context.Context, value tl.Dynamic) (tl.Dyna
 func (x *fakeMTProtoCaller) CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	x.objects = append(x.objects, fakeMTRequest{name: name, fields: fields})
 	if name == "updates.getState" {
 		return x.state, nil
 	}
-	return x.difference, nil
+	if name == "updates.getDifference" {
+		return x.difference, nil
+	}
+	return x.state, nil
 }
 
 func (x *fakeMTProtoCaller) AuthorizeBot(ctx context.Context, token []byte) (tl.Dynamic, error) {
@@ -169,15 +181,22 @@ func TestMTProtoAdapterRunSendAndErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	caller.mu.Lock()
-	var sent tl.Dynamic
-	for _, value := range caller.calls {
-		if value.Name == "messages.sendMessage" {
+	var sent fakeMTRequest
+	for _, value := range caller.objects {
+		if value.name == "messages.sendMessage" {
 			sent = value
 		}
 	}
 	authorized := caller.authorized
 	caller.mu.Unlock()
-	if !authorized || sent.Name == "" || sent.Fields["message"] != "hello" || sent.Fields["entities"] == nil {
+	sentText := ""
+	if sent.fields != nil {
+		if message, ok := sent.fields["message"]; ok {
+			sentText, _ = message.String()
+		}
+	}
+	_, sentEntities := sent.fields["entities"]
+	if !authorized || sent.fields == nil || sentText != "hello" || !sentEntities {
 		t.Fatalf("send = %#v authorized=%t", sent, authorized)
 	}
 	if _, err := client.AnswerCallback(context.Background(), Bytes("id"), "", false); !errors.Is(err, ErrTransport) {

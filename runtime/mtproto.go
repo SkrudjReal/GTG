@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/entities"
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 	"github.com/i-execute/GTG/updates"
 )
 
@@ -119,24 +119,31 @@ func (x *MTProtoAdapter) Send(ctx context.Context, chatID int64, text FormattedT
 	if x == nil || ctx == nil || chatID == 0 || text.Text == "" {
 		return ErrMTProto
 	}
-	peer, ok := x.cache.PeerByID(chatID)
+	entity, ok := x.cache.GetID(chatID)
 	if !ok {
+		return entities.ErrEntity
+	}
+	peer, err := entities.InputPeerObject(entity)
+	if err != nil {
 		return entities.ErrEntity
 	}
 	var randomID [8]byte
 	if _, err := rand.Read(randomID[:]); err != nil {
 		return err
 	}
-	request := tlgen.MethodMessagesSendMessage_FEF48F62{FPeer10: peer, FMessage12: text.Text, FRandomId13: int64(binary.LittleEndian.Uint64(randomID[:]))}
+	fields := map[string]tlpack.Value{
+		"peer":      tlpack.VObject(peer),
+		"message":   tlpack.VString(text.Text),
+		"random_id": tlpack.VInt64(int64(binary.LittleEndian.Uint64(randomID[:]))),
+	}
 	if len(text.Entities) != 0 {
-		entities, err := mtEntities(text.Entities)
+		converted, err := mtEntitiesObject(text.Entities)
 		if err != nil {
 			return err
 		}
-		request.FFlags1 |= 1 << 3
-		request.FEntities15 = &entities
+		fields["entities"] = tlpack.VList(converted)
 	}
-	_, err := x.caller.Call(ctx, request.Request())
+	_, err = x.caller.CallObject(ctx, "messages.sendMessage", fields)
 	return err
 }
 
@@ -281,15 +288,11 @@ func decodeMTProtoMessage(value tl.Dynamic) *Message {
 		if action, ok := value.Fields["action"].(tl.Dynamic); ok {
 			message.Media = &Media{Kind: KindService, Source: action}
 		}
-		if encoded, err := tlgen.Schema().Encode(value); err == nil {
-			message.Raw = encoded
-		}
+		message.Raw = encodeMessageRaw(value)
 		return message
 	}
 	applyMTProtoFields(message, value)
-	if encoded, err := tlgen.Schema().Encode(value); err == nil {
-		message.Raw = encoded
-	}
+	message.Raw = encodeMessageRaw(value)
 	return message
 }
 
@@ -389,8 +392,28 @@ func dynamicInt64(value any) (int64, bool) {
 	return 0, false
 }
 
-func mtEntities(values []Entity) ([]any, error) {
-	result := make([]any, 0, len(values))
+func encodeMessageRaw(value tl.Dynamic) []byte {
+	reg := tlpack.Current()
+	if reg == nil {
+		return nil
+	}
+	obj, err := tlpack.FromDynamic(reg, value)
+	if err != nil {
+		return nil
+	}
+	raw, err := tlpack.Encode(obj)
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func mtEntitiesObject(values []Entity) ([]tlpack.Value, error) {
+	reg := tlpack.Current()
+	if reg == nil {
+		return nil, ErrMTProto
+	}
+	result := make([]tlpack.Value, 0, len(values))
 	for _, value := range values {
 		if value.Offset < 0 || value.Length <= 0 {
 			return nil, ErrFormat
@@ -421,11 +444,23 @@ func mtEntities(values []Entity) ([]any, error) {
 			fields["url"] = value.URL
 		case "blockquote":
 			name = "messageEntityBlockquote"
-			fields["flags"] = int32(0)
 		default:
 			return nil, ErrFormat
 		}
-		result = append(result, tl.Dynamic{Name: name, Fields: fields})
+		plan, ok := reg.PlanByName(name)
+		if !ok {
+			return nil, ErrFormat
+		}
+		obj := tlpack.NewObject(plan)
+		for key, raw := range fields {
+			switch raw := raw.(type) {
+			case int32:
+				obj.Set(key, tlpack.VInt32(raw))
+			case string:
+				obj.Set(key, tlpack.VString(raw))
+			}
+		}
+		result = append(result, tlpack.VObject(obj))
 	}
 	return result, nil
 }
