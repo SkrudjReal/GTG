@@ -28,6 +28,10 @@ go.work.sum
 /gtg
 /gtg.exe
 dist/
+.bla-hardened/
+.blarc
+.bla-manifest.json
+bla.config.json
 
 # === Secrets, credentials, private env & keys ===
 .env
