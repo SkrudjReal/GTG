@@ -1121,6 +1121,15 @@ force-push, no tags by agent.
   derives flag bits from presence). No tlgen imports remain in runtime.
   Full suite green incl. client e2e. Migration of updates/auth/api/
   runtime complete; live tests L1/L2/L5/L7 next.
+- Stage 4T LIVE TURBO PASS (L14, 2026-12-10): file-DC dialer with
+  auth.export/importAuthorization + importBotAuthorization bridge for the
+  account home DC (bot lives on DC5; saveFilePart migrates there -
+  tgdial.ResolveFileDC auto-detects), saveBigFilePart lanes + upload.getFile
+  download, SHA-256 match, message deleted. MEASUREMENT (64 MiB, report):
+  1 lane 72.4s vs 8 lanes 12.1s upload (~6x), download 8 lanes 34.9s.
+  Bugs found+fixed on the way: frame AAD must bind container version
+  (becffbb - legacy v2 vaults open again), upload.getFile offset is long
+  in layer 237 (was int32 -> ErrCodec).
 - LIVE BATTERY RERUN GREEN (2026-12-09): the directive token is revoked but
   ~/.gtg/gtg-live-bot.token is alive ("GTG Live Test Bot"); L1/L2/L5/L7/L8
   ALL PASS, L13 media matrix ALL PASS (logs /tmp/live-batteryB.log,

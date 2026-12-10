@@ -5380,11 +5380,6 @@ func runL14(ctx context.Context, rep *report, live bool, vaultPath string) {
 			endpoints[dc.ID] = tgdial.Endpoint(dc.Address, dc.Port)
 		}
 	}
-	fileDC := account.DCID
-	if _, ok := endpoints[fileDC]; !ok {
-		rep.add("L14", "dc", fail, "no endpoint for home dc", 0)
-		return
-	}
 	const size = 64 << 20
 	payload := make([]byte, size)
 	if _, err := rand.Read(payload); err != nil {
@@ -5403,7 +5398,16 @@ func runL14(ctx context.Context, rep *report, live bool, vaultPath string) {
 		fileID = -fileID
 	}
 	partCount := int32((size + turbo.DefaultPartSize - 1) / turbo.DefaultPartSize)
-	dialer := tgdial.New(connection, apiID, []byte(apiHash), endpoints, tgdial.Options{BigFile: true, TotalPart: partCount})
+	dialer := tgdial.New(connection, apiID, []byte(apiHash), endpoints, tgdial.Options{BigFile: true, TotalPart: partCount, SourceDC: account.DCID, FallbackKey: config.AuthKey, SourceSalt: config.ServerSalt, SourceTime: config.TimeOffset, BotToken: rep.token})
+	fileDC, err := dialer.ResolveFileDC(ctx)
+	if err != nil {
+		rep.add("L14", "dc", fail, errDetail(err), 0)
+		return
+	}
+	if _, ok := endpoints[fileDC]; !ok {
+		rep.add("L14", "dc", fail, "no endpoint for file dc", 0)
+		return
+	}
 	start := time.Now()
 	if _, err := turbo.Upload(ctx, dialer, turbo.UploadTarget{DC: fileDC, FileID: fileID, Data: payload}, turbo.Options{Lanes: 1, MaxFlood: 30 * time.Second, MaxRetries: 6}); err != nil {
 		rep.add("L14", "upload-1ln", fail, errDetail(err), time.Since(start))

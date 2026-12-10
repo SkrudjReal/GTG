@@ -2,6 +2,9 @@ package tgdial
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
 	"net"
 	"strconv"
 
@@ -13,45 +16,78 @@ import (
 )
 
 type Options struct {
-	BigFile   bool
-	TotalPart int32
+	BigFile     bool
+	TotalPart   int32
+	SourceDC    int32
+	FallbackKey []byte
+	SourceSalt  [8]byte
+	SourceTime  int64
+	BotToken    string
 }
 
 type Dialer struct {
-	source    *client.Client
-	apiID     int
-	apiHash   []byte
-	endpoints map[int32]string
-	options   Options
+	source     *client.Client
+	apiID      int
+	apiHash    []byte
+	endpoints  map[int32]string
+	options    Options
+	bridge     *client.Client
+	bridgeKey  []byte
+	bridgeSalt [8]byte
+	bridgeTime int64
 }
 
 func New(source *client.Client, apiID int, apiHash []byte, endpoints map[int32]string, options Options) *Dialer {
 	return &Dialer{source: source, apiID: apiID, apiHash: append([]byte(nil), apiHash...), endpoints: endpoints, options: options}
 }
 
-func (d *Dialer) DialFileDC(ctx context.Context, dc int32) (turbo.FileClient, error) {
-	endpoint, ok := d.endpoints[dc]
-	if !ok {
-		return nil, turbo.ErrLanes
+func (d *Dialer) ResolveFileDC(ctx context.Context) (int32, error) {
+	var probe [8]byte
+	if _, err := rand.Read(probe[:]); err != nil {
+		return 0, err
 	}
-	exported, err := d.source.CallObject(ctx, "auth.exportAuthorization", map[string]tlpack.Value{"id": tlpack.VInt32(dc)})
+	fileID := int64(binary.BigEndian.Uint64(probe[:]))
+	if fileID < 0 {
+		fileID = -fileID
+	}
+	_, err := d.source.CallObject(ctx, "upload.saveFilePart", map[string]tlpack.Value{
+		"file_id":   tlpack.VInt64(fileID),
+		"file_part": tlpack.VInt32(0),
+		"bytes":     tlpack.VBytes([]byte{0}),
+	})
+	if err == nil {
+		return d.options.SourceDC, nil
+	}
+	var rpcErr *client.RPCError
+	if errors.As(err, &rpcErr) && rpcErr.MigrateDC > 0 {
+		return int32(rpcErr.MigrateDC), nil
+	}
+	return 0, err
+}
+
+func (d *Dialer) exportFor(ctx context.Context, source *client.Client, dc int32) (int64, []byte, error) {
+	exported, err := source.CallObject(ctx, "auth.exportAuthorization", map[string]tlpack.Value{"dc_id": tlpack.VInt32(dc)})
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	exportIDValue, _ := exported.Field("id")
-	exportID, _ := exportIDValue.Int32()
+	exportID, ok := exportIDValue.Int64()
+	if !ok {
+		raw, _ := exportIDValue.Int32()
+		exportID = int64(raw)
+	}
 	exportBytesValue, _ := exported.Field("bytes")
 	exportBytes, _ := exportBytesValue.Bytes()
-	keyResult, err := bootstrap.CreateAuthKeyDC(ctx, endpoint, bootstrap.Intermediate, false, dc)
-	if err != nil {
-		return nil, err
-	}
-	config := client.Config{
+	return exportID, exportBytes, nil
+}
+
+func (d *Dialer) configFor(dc int32, endpoint string, authKey []byte, salt [8]byte, offset int64) client.Config {
+	return client.Config{
 		Endpoint:      endpoint,
 		Transport:     client.Intermediate,
-		AuthKey:       append([]byte(nil), keyResult.AuthKey...),
-		ServerSalt:    keyResult.ServerSalt,
-		TimeOffset:    keyResult.TimeOffset,
+		AuthKey:       authKey,
+		ServerSalt:    salt,
+		TimeOffset:    offset,
 		APIID:         d.apiID,
 		APIHash:       d.apiHash,
 		DeviceModel:   "GTG",
@@ -60,17 +96,97 @@ func (d *Dialer) DialFileDC(ctx context.Context, dc int32) (turbo.FileClient, er
 		Language:      "en",
 		DC:            int(dc),
 	}
+}
+
+func (d *Dialer) ensureBridge(ctx context.Context, home int32) error {
+	if d.bridge != nil {
+		return nil
+	}
+	endpoint, ok := d.endpoints[home]
+	if !ok {
+		return turbo.ErrLanes
+	}
+	keyResult, err := bootstrap.CreateAuthKeyDC(ctx, endpoint, bootstrap.Intermediate, false, home)
+	if err != nil {
+		return err
+	}
+	config := d.configFor(home, endpoint, keyResult.AuthKey, keyResult.ServerSalt, keyResult.TimeOffset)
+	connection, err := client.Dial(ctx, config)
+	if err != nil {
+		return err
+	}
+	_, err = connection.CallObject(ctx, "auth.importBotAuthorization", map[string]tlpack.Value{
+		"flags":          tlpack.VInt32(0),
+		"api_id":         tlpack.VInt32(int32(d.apiID)),
+		"api_hash":       tlpack.VString(string(d.apiHash)),
+		"bot_auth_token": tlpack.VString(d.options.BotToken),
+	})
+	if err != nil {
+		_ = connection.Close()
+		return err
+	}
+	d.bridge = connection
+	d.bridgeKey = append([]byte(nil), keyResult.AuthKey...)
+	d.bridgeSalt = keyResult.ServerSalt
+	d.bridgeTime = keyResult.TimeOffset
+	return nil
+}
+
+func (d *Dialer) DialFileDC(ctx context.Context, dc int32) (turbo.FileClient, error) {
+	endpoint, ok := d.endpoints[dc]
+	if !ok {
+		return nil, turbo.ErrLanes
+	}
+	exportID, exportBytes, err := d.exportFor(ctx, d.source, dc)
+	if err != nil {
+		var rpcErr *client.RPCError
+		if !errors.As(err, &rpcErr) {
+			return nil, err
+		}
+		switch {
+		case rpcErr.MigrateDC > 0:
+			home := int32(rpcErr.MigrateDC)
+			if err := d.ensureBridge(ctx, home); err != nil {
+				return nil, err
+			}
+			if dc == home {
+				return d.openLane(ctx, dc, endpoint, d.bridgeKey, d.bridgeSalt, d.bridgeTime, 0, nil)
+			}
+			exportID, exportBytes, err = d.exportFor(ctx, d.bridge, dc)
+			if err != nil {
+				return nil, err
+			}
+		case rpcErr.Message == "DC_ID_INVALID":
+			if dc != d.options.SourceDC || len(d.options.FallbackKey) != 256 {
+				return nil, err
+			}
+			return d.openLane(ctx, dc, endpoint, d.options.FallbackKey, d.options.SourceSalt, d.options.SourceTime, 0, nil)
+		default:
+			return nil, err
+		}
+	}
+	keyResult, err := bootstrap.CreateAuthKeyDC(ctx, endpoint, bootstrap.Intermediate, false, dc)
+	if err != nil {
+		return nil, err
+	}
+	return d.openLane(ctx, dc, endpoint, keyResult.AuthKey, keyResult.ServerSalt, keyResult.TimeOffset, exportID, exportBytes)
+}
+
+func (d *Dialer) openLane(ctx context.Context, dc int32, endpoint string, authKey []byte, salt [8]byte, offset int64, exportID int64, exportBytes []byte) (turbo.FileClient, error) {
+	config := d.configFor(dc, endpoint, authKey, salt, offset)
 	connection, err := client.Dial(ctx, config)
 	if err != nil {
 		return nil, err
 	}
-	_, err = connection.CallObject(ctx, "auth.importAuthorization", map[string]tlpack.Value{
-		"id":    tlpack.VInt32(exportID),
-		"bytes": tlpack.VBytes(exportBytes),
-	})
-	if err != nil {
-		_ = connection.Close()
-		return nil, err
+	if exportBytes != nil {
+		_, err = connection.CallObject(ctx, "auth.importAuthorization", map[string]tlpack.Value{
+			"id":    tlpack.VInt64(exportID),
+			"bytes": tlpack.VBytes(exportBytes),
+		})
+		if err != nil {
+			_ = connection.Close()
+			return nil, err
+		}
 	}
 	return &fileClient{connection: connection, options: d.options}, nil
 }
@@ -96,13 +212,13 @@ func (c *fileClient) SavePart(ctx context.Context, fileID int64, part int32, dat
 }
 
 func (c *fileClient) ReadPart(ctx context.Context, ref []byte, offset int64, limit int32) ([]byte, error) {
-	location, _, err := tlpack.Decode(ref, tlpack.Limits{})
+	location, _, err := tlpack.Decode(ref, tlpack.DefaultLimits())
 	if err != nil {
 		return nil, err
 	}
 	result, err := c.connection.CallObject(ctx, "upload.getFile", map[string]tlpack.Value{
 		"location": tlpack.VObject(location),
-		"offset":   tlpack.VInt32(int32(offset)),
+		"offset":   tlpack.VInt64(offset),
 		"limit":    tlpack.VInt32(limit),
 	})
 	if err != nil {
