@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 
-	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -113,15 +113,17 @@ func (x *Managed) Invoke(ctx context.Context, name string, params Params) (*Resu
 }
 
 func tlgenSchemaFor(x *Managed) *tl.Schema {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.schema != nil {
-		return x.schema
-	}
-	return schema.Builtin()
+	return x.ActiveSchema()
 }
 
 func prepareParams(schema *tl.Schema, declaration tl.Declaration, params Params) (map[string]any, error) {
+	return prepareParamsDepth(schema, declaration, params, 0)
+}
+
+func prepareParamsDepth(schema *tl.Schema, declaration tl.Declaration, params Params, depth int) (map[string]any, error) {
+	if depth > 24 {
+		return nil, fmt.Errorf("%w: request nesting too deep", ErrParam)
+	}
 	known := make(map[string]tl.Field, len(declaration.Fields))
 	for _, field := range declaration.Fields {
 		known[field.Name] = field
@@ -151,7 +153,7 @@ func prepareParams(schema *tl.Schema, declaration tl.Declaration, params Params)
 		if !present {
 			return nil, fmt.Errorf("%w: %s: missing required field %q of type %s", ErrParam, declaration.Name, field.Name, field.Type)
 		}
-		normalized, err := normalizeValue(schema, strings.TrimPrefix(strings.TrimPrefix(bareTypeName(field.Type), "!"), "%"), supplied, 0)
+		normalized, err := normalizeValue(schema, strings.TrimPrefix(bareTypeName(field.Type), "%"), supplied, depth)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s.%s: %v", ErrParam, declaration.Name, field.Name, err)
 		}
@@ -205,6 +207,9 @@ func normalizeValue(schema *tl.Schema, typeName string, value any, depth int) (a
 	if depth > 24 {
 		return nil, fmt.Errorf("nesting too deep for %s", typeName)
 	}
+	if strings.HasPrefix(typeName, "!") {
+		return coerceDynamic(schema, typeName[1:], value, depth, false, true)
+	}
 	switch typeName {
 	case "int":
 		return coerceInt32(value)
@@ -237,12 +242,12 @@ func normalizeValue(schema *tl.Schema, typeName string, value any, depth int) (a
 	case "Bool":
 		return coerceBool(value)
 	case "X":
-		return coerceDynamic(schema, typeName, value, depth, false)
+		return coerceDynamic(schema, typeName, value, depth, false, false)
 	}
 	if element, ok := vectorElement(typeName); ok {
 		return coerceVector(schema, element, value, depth)
 	}
-	return coerceDynamic(schema, typeName, value, depth, true)
+	return coerceDynamic(schema, typeName, value, depth, true, false)
 }
 
 func coerceInt32(value any) (int32, error) {
@@ -273,12 +278,16 @@ func coerceInt64(value any) (int64, error) {
 		return int64(value), nil
 	case int32:
 		return int64(value), nil
+	case string:
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+			return n, nil
+		}
 	case float64:
-		if value == math.Trunc(value) && value >= math.MinInt64 && value <= math.MaxInt64 {
+		if !math.IsNaN(value) && !math.IsInf(value, 0) && value == math.Trunc(value) && value >= -(1<<53-1) && value <= 1<<53-1 {
 			return int64(value), nil
 		}
 	}
-	return 0, fmt.Errorf("want int64, got %T", value)
+	return 0, fmt.Errorf("want exact int64 (large values need int64 or decimal string), got %T", value)
 }
 
 func coerceFixed(value any, size int) ([]byte, error) {
@@ -327,7 +336,7 @@ func coerceVector(schema *tl.Schema, element string, value any, depth int) ([]an
 	return items, nil
 }
 
-func coerceDynamic(schema *tl.Schema, typeName string, value any, depth int, requireResult bool) (any, error) {
+func coerceDynamic(schema *tl.Schema, typeName string, value any, depth int, requireResult, query bool) (any, error) {
 	var dynamic tl.Dynamic
 	switch value := value.(type) {
 	case tl.Dynamic:
@@ -355,13 +364,16 @@ func coerceDynamic(schema *tl.Schema, typeName string, value any, depth int, req
 	if !ok {
 		return nil, fmt.Errorf("unknown constructor %q for type %s", dynamic.Name, typeName)
 	}
-	if declaration.Function {
+	if declaration.Function && !query {
 		return nil, fmt.Errorf("%q is a method, not a value of type %s", dynamic.Name, typeName)
+	}
+	if query && !declaration.Function {
+		return nil, fmt.Errorf("%q is a constructor, not a query method", dynamic.Name)
 	}
 	if requireResult && typeName != "X" && declaration.Result != typeName {
 		return nil, fmt.Errorf("constructor %q produces %s, want %s", dynamic.Name, declaration.Result, typeName)
 	}
-	prepared, err := prepareParams(schema, declaration, Params(dynamic.Fields))
+	prepared, err := prepareParamsDepth(schema, declaration, Params(dynamic.Fields), depth+1)
 	if err != nil {
 		return nil, err
 	}

@@ -11,7 +11,7 @@ import (
 	"github.com/i-execute/GTG/tl"
 )
 
-func startFakeClient(t *testing.T, handler bootstrap.FakeHandler) (*bootstrap.FakeServer, *Client, Config) {
+func startFakeClient(t testing.TB, handler bootstrap.FakeHandler) (*bootstrap.FakeServer, *Client, Config) {
 	t.Helper()
 	key := make([]byte, 256)
 	for index := range key {

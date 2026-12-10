@@ -2,51 +2,78 @@ package client
 
 import (
 	"context"
+	"sync"
 
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/tlpack"
 )
 
+// SchemaSnapshot is a single immutable tuple of Schema, compiled Registry,
+// layer number, and monotonic epoch. Reading it via one atomic load guarantees
+// all four fields are mutually consistent without holding any mutex.
+type SchemaSnapshot struct {
+	Schema   *tl.Schema
+	Registry *tlpack.Registry
+	Layer    int
+	Epoch    uint64
+}
+
+var (
+	builtinSnapshotOnce sync.Once
+	builtinSnapshotVal  *SchemaSnapshot
+)
+
+func builtinSnapshot() *SchemaSnapshot {
+	builtinSnapshotOnce.Do(func() {
+		builtinSnapshotVal = &SchemaSnapshot{
+			Schema:   schema.Builtin(),
+			Registry: schema.BuiltinRegistry(),
+			Layer:    schema.BuiltinLayer(),
+			Epoch:    0,
+		}
+	})
+	return builtinSnapshotVal
+}
+
+// ActiveSnapshot returns the client's current immutable schema snapshot in a
+// single atomic load. Callers never observe mismatched schema/registry/layer.
+func (x *Client) ActiveSnapshot() *SchemaSnapshot {
+	if x != nil {
+		if snap := x.snapshot.Load(); snap != nil {
+			return snap
+		}
+	}
+	return builtinSnapshot()
+}
+
 func (x *Client) schemaNow() *tl.Schema {
-	if x == nil {
-		return schema.Builtin()
-	}
-	if value := x.schema.Load(); value != nil {
-		return value
-	}
-	return schema.Builtin()
+	return x.ActiveSnapshot().Schema
 }
 
 func (x *Client) registryNow() *tlpack.Registry {
-	if x == nil {
-		return schema.BuiltinRegistry()
-	}
-	if reg := x.registry.Load(); reg != nil {
-		return reg
-	}
-	return schema.BuiltinRegistry()
+	return x.ActiveSnapshot().Registry
 }
 
 func (x *Client) ActiveSchema() *tl.Schema {
-	return x.schemaNow()
+	return x.ActiveSnapshot().Schema
 }
 
 func (x *Client) ActiveRegistry() *tlpack.Registry {
-	return x.registryNow()
+	return x.ActiveSnapshot().Registry
 }
 
 func (x *Client) ActiveLayer() int {
-	if x == nil {
+	snap := x.ActiveSnapshot()
+	if snap.Layer <= 0 {
 		return schema.BuiltinLayer()
 	}
-	layer := int(x.layer.Load())
-	if layer <= 0 {
-		return schema.BuiltinLayer()
-	}
-	return layer
+	return snap.Layer
 }
 
+// SetSchema compiles value before acquiring the exclusive operation gate, then
+// atomically publishes a new SchemaSnapshot with an incremented Epoch and
+// forces the next RPC to re-send invokeWithLayer.
 func (x *Client) SetSchema(value *tl.Schema, layer int) error {
 	if x == nil || value == nil || layer <= 0 {
 		return ErrRPC
@@ -55,49 +82,45 @@ func (x *Client) SetSchema(value *tl.Schema, layer int) error {
 	if err != nil {
 		return err
 	}
-	x.schema.Store(value)
-	x.registry.Store(reg)
-	x.layer.Store(int32(layer))
-	x.mu.Lock()
-	x.initialized = false
-	x.mu.Unlock()
-	return nil
+	return x.publishSnapshot(value, reg, layer)
 }
 
-func (x *Client) SetRegistry(reg *tlpack.Registry, layer int) error {
-	if x == nil || reg == nil || layer <= 0 {
+func (x *Client) publishSnapshot(value *tl.Schema, reg *tlpack.Registry, layer int) error {
+	if x == nil || value == nil || reg == nil || layer <= 0 {
 		return ErrRPC
 	}
-	x.registry.Store(reg)
-	x.layer.Store(int32(layer))
 	x.mu.Lock()
+	defer x.mu.Unlock()
+	var nextEpoch uint64 = 1
+	if prev := x.snapshot.Load(); prev != nil {
+		nextEpoch = prev.Epoch + 1
+	}
+	x.snapshot.Store(&SchemaSnapshot{
+		Schema:   value,
+		Registry: reg,
+		Layer:    layer,
+		Epoch:    nextEpoch,
+	})
 	x.initialized = false
-	x.mu.Unlock()
 	return nil
 }
 
-// SyncSchema resolves (fetches/loads/validates/merges) the Telegram schema
-// according to opts and atomically hot-swaps it onto the client, forcing the
-// next RPC to re-send invokeWithLayer with the new layer.
+// SyncSchema resolves (fetches/loads/validates/merges/compiles) the Telegram
+// schema according to opts and atomically hot-swaps a new SchemaSnapshot onto
+// the client, forcing the next RPC to re-send invokeWithLayer.
 func (x *Client) SyncSchema(ctx context.Context, opts schema.ResolveOptions) (*schema.Accepted, error) {
-	if x == nil {
+	if x == nil || ctx == nil {
 		return nil, ErrRPC
 	}
 	accepted, err := schema.Resolve(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	if accepted.Schema != nil {
-		x.schema.Store(accepted.Schema)
+	if accepted.Schema == nil || accepted.Registry == nil || accepted.Layer <= 0 {
+		return nil, ErrRPC
 	}
-	if accepted.Registry != nil {
-		x.registry.Store(accepted.Registry)
+	if err := x.publishSnapshot(accepted.Schema, accepted.Registry, accepted.Layer); err != nil {
+		return nil, err
 	}
-	if accepted.Layer > 0 {
-		x.layer.Store(int32(accepted.Layer))
-	}
-	x.mu.Lock()
-	x.initialized = false
-	x.mu.Unlock()
 	return accepted, nil
 }

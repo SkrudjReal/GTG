@@ -14,7 +14,7 @@ func BenchmarkRPCResultDecode(b *testing.B) {
 		b.Fatal(err)
 	}
 	instance := &Client{}
-	instance.schema.Store(s)
+	instance.snapshot.Store(builtinSnapshot())
 	b.ReportAllocs()
 	for b.Loop() {
 		value, matched, err := instance.decodeResult(encoded, "")

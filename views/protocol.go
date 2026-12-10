@@ -224,7 +224,59 @@ func (f UploadFile) Kind() string {
 	}
 	return f.obj.Plan().Name
 }
-func (f UploadFile) Bytes() ([]byte, bool) { return optBytes(f.obj, "bytes") }
-func (f UploadFile) MTime() (int32, bool)  { return optInt32(f.obj, "mtime") }
-func (f UploadFile) Type() *tlpack.Object  { return optObject(f.obj, "type") }
-func (f UploadFile) DCID() (int32, bool)   { return optInt32(f.obj, "dc_id") }
+func (f UploadFile) Bytes() ([]byte, bool)         { return optBytes(f.obj, "bytes") }
+func (f UploadFile) MTime() (int32, bool)          { return optInt32(f.obj, "mtime") }
+func (f UploadFile) Type() *tlpack.Object          { return optObject(f.obj, "type") }
+func (f UploadFile) DCID() (int32, bool)           { return optInt32(f.obj, "dc_id") }
+func (f UploadFile) FileToken() ([]byte, bool)     { return optBytes(f.obj, "file_token") }
+func (f UploadFile) EncryptionKey() ([]byte, bool) { return optBytes(f.obj, "encryption_key") }
+func (f UploadFile) EncryptionIV() ([]byte, bool)  { return optBytes(f.obj, "encryption_iv") }
+
+func (f UploadFile) FileHashes() ([]FileHash, bool) {
+	list, ok := optList(f.obj, "file_hashes")
+	if !ok {
+		return nil, false
+	}
+	out := make([]FileHash, 0, len(list))
+	for _, item := range list {
+		if obj, ok := item.Object(); ok {
+			if fh, ok := FileHashOf(obj); ok {
+				out = append(out, fh)
+			}
+		}
+	}
+	return out, true
+}
+
+type FileHash struct{ obj *tlpack.Object }
+
+func FileHashOf(obj *tlpack.Object) (FileHash, bool) {
+	if !nameIs(obj, "fileHash") {
+		return FileHash{}, false
+	}
+	return FileHash{obj: obj}, true
+}
+
+func (h FileHash) Object() *tlpack.Object { return h.obj }
+func (h FileHash) Offset() (int64, bool)  { return optInt64(h.obj, "offset") }
+func (h FileHash) Limit() (int32, bool)   { return optInt32(h.obj, "limit") }
+func (h FileHash) Hash() ([]byte, bool)   { return optBytes(h.obj, "hash") }
+
+type UploadCdnFile struct{ obj *tlpack.Object }
+
+func UploadCdnFileOf(obj *tlpack.Object) (UploadCdnFile, bool) {
+	if !resultIs(obj, "upload.CdnFile") {
+		return UploadCdnFile{}, false
+	}
+	return UploadCdnFile{obj: obj}, true
+}
+
+func (c UploadCdnFile) Object() *tlpack.Object { return c.obj }
+func (c UploadCdnFile) Kind() string {
+	if c.obj == nil {
+		return ""
+	}
+	return c.obj.Plan().Name
+}
+func (c UploadCdnFile) Bytes() ([]byte, bool)        { return optBytes(c.obj, "bytes") }
+func (c UploadCdnFile) RequestToken() ([]byte, bool) { return optBytes(c.obj, "request_token") }

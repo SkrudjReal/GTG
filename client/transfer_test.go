@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
+	"io"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"go.uber.org/goleak"
 
+	"github.com/i-execute/GTG/core"
 	"github.com/i-execute/GTG/internal/bootstrap"
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
@@ -267,4 +270,272 @@ func TestTurboDownloadFileMigrateExportImportAuth(t *testing.T) {
 	_ = primary.Close()
 	_ = fileSrv.Close()
 	_ = primarySrv.Close()
+}
+
+func TestTurboUploadPartValidationStreamingAndMultiplexed(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	var parts sync.Map
+	server, managed := startFakeManaged(t, func(req tl.Dynamic) ([]byte, error) {
+		if req.Name == "upload.saveFilePart" {
+			part, _ := req.Fields["file_part"].(int32)
+			data, _ := req.Fields["bytes"].([]byte)
+			parts.Store(part, append([]byte(nil), data...))
+			return schema.Builtin().Encode(tl.Dynamic{Name: "boolTrue", Fields: map[string]any{}})
+		}
+		return bootstrap.FakeDefaultResult(req.Name)
+	}, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Invalid part size (12 KiB does not divide 512 KiB) must be rejected.
+	if _, err := TurboUpload(ctx, managed, "bad.bin", bytes.NewReader([]byte{1, 2, 3}), 3, TransferOptions{PartSize: 12 * 1024}); !errors.Is(err, ErrTransfer) {
+		t.Fatalf("invalid upload part size accepted: %v", err)
+	}
+	// Unknown-size upload (> 10 MiB) must stream and fail at ceiling without unbounded io.ReadAll.
+	oversized := io.LimitReader(zeroReader{}, bigFileThreshold+64*1024)
+	if _, err := TurboUpload(ctx, managed, "too_big.bin", oversized, -1, TransferOptions{ConnectionsPerDC: 1, PartSize: 512 * 1024}); !errors.Is(err, ErrTransfer) {
+		t.Fatalf("unknown-size >10MiB upload was not rejected: %v", err)
+	}
+	// Unknown-size small upload streams cleanly with multiplexed InFlightPerConnection=4.
+	payload := make([]byte, 32*1024)
+	_, _ = rand.Read(payload)
+	wantSHA := sha256.Sum256(payload)
+	up, err := TurboUpload(ctx, managed, "stream.bin", bytes.NewReader(payload), -1, TransferOptions{
+		ConnectionsPerDC:      2,
+		InFlightPerConnection: 4,
+		PartSize:              4096,
+		MaxBufferedBytes:      16 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("streaming multiplexed upload: %v", err)
+	}
+	if up.Big || up.Parts != 8 || up.Size != int64(len(payload)) || up.SHA256 != wantSHA {
+		t.Fatalf("upload mismatch: %+v", up)
+	}
+	_ = managed.Close()
+	_ = server.Close()
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestTurboDownloadCDNVerifiedReuploadAndTamperRejection(t *testing.T) {
+	defer goleak.VerifyNone(t)
+
+	payload := make([]byte, 24*1024) // 6 chunks of 4 KiB
+	_, _ = rand.Read(payload)
+	wantSHA := sha256.Sum256(payload)
+
+	encKey := make([]byte, 32)
+	encIV := make([]byte, 16)
+	_, _ = rand.Read(encKey)
+	_, _ = rand.Read(encIV)
+	fileToken := []byte("cdn-file-token-1")
+	reqToken := []byte("reupload-req-1")
+
+	ciphertext := make([]byte, len(payload))
+	if err := core.CTRCDN(ciphertext, encKey, encIV, payload, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	makeHashObj := func(off, lim int) tl.Dynamic {
+		sum := sha256.Sum256(payload[off : off+lim])
+		return tl.Dynamic{
+			Name: "fileHash",
+			Fields: map[string]any{
+				"offset": int64(off),
+				"limit":  int32(lim),
+				"hash":   append([]byte(nil), sum[:]...),
+			},
+		}
+	}
+
+	key := make([]byte, 256)
+	for i := range key {
+		key[i] = byte(i + 51)
+	}
+	var salt [8]byte
+	salt[0] = 9
+
+	var reuploads atomic.Int32
+	var hashFetches atomic.Int32
+	var tamperCDN atomic.Bool
+	var forceReuploadOnce atomic.Bool
+	forceReuploadOnce.Store(true)
+
+	// Primary DC: returns upload.fileCdnRedirect (with only first 2 hashes) and
+	// handles upload.reuploadCdnFile + upload.getCdnFileHashes.
+	primarySrv, err := bootstrap.StartFake(bootstrap.FakeConfig{
+		AuthKey: key,
+		Salt:    salt,
+		Handler: func(req tl.Dynamic) ([]byte, error) {
+			switch req.Name {
+			case "upload.getFile":
+				return schema.Builtin().Encode(tl.Dynamic{
+					Name: "upload.fileCdnRedirect",
+					Fields: map[string]any{
+						"dc_id":          int32(203),
+						"file_token":     fileToken,
+						"encryption_key": encKey,
+						"encryption_iv":  encIV,
+						"file_hashes":    []any{makeHashObj(0, 4096), makeHashObj(4096, 4096)},
+					},
+				})
+			case "upload.reuploadCdnFile":
+				reuploads.Add(1)
+				return encodeVectorOf(t, []tl.Dynamic{makeHashObj(8192, 4096), makeHashObj(12288, 4096)})
+			case "upload.getCdnFileHashes":
+				hashFetches.Add(1)
+				off, _ := req.Fields["offset"].(int64)
+				var items []tl.Dynamic
+				for o := int(off); o < len(payload); o += 4096 {
+					lim := 4096
+					if o+lim > len(payload) {
+						lim = len(payload) - o
+					}
+					items = append(items, makeHashObj(o, lim))
+				}
+				return encodeVectorOf(t, items)
+			default:
+				return bootstrap.FakeDefaultResult(req.Name)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primarySrv.Close()
+
+	// CDN DC: anonymous connection, serves encrypted chunks via upload.getCdnFile.
+	cdnKey := make([]byte, 256)
+	for i := range cdnKey {
+		cdnKey[i] = byte(255 - i)
+	}
+	cdnSrv, err := bootstrap.StartFake(bootstrap.FakeConfig{
+		AuthKey: cdnKey,
+		Salt:    salt,
+		Handler: func(req tl.Dynamic) ([]byte, error) {
+			if req.Name == "upload.getCdnFile" {
+				offset, _ := req.Fields["offset"].(int64)
+				limit, _ := req.Fields["limit"].(int32)
+				if offset == 8192 && forceReuploadOnce.Swap(false) {
+					return schema.Builtin().Encode(tl.Dynamic{
+						Name:   "upload.cdnFileReuploadNeeded",
+						Fields: map[string]any{"request_token": reqToken},
+					})
+				}
+				var chunk []byte
+				if int(offset) < len(ciphertext) {
+					end := int(offset) + int(limit)
+					if end > len(ciphertext) {
+						end = len(ciphertext)
+					}
+					chunk = append([]byte(nil), ciphertext[offset:end]...)
+					if tamperCDN.Load() && offset == 4096 && len(chunk) > 0 {
+						chunk[0] ^= 0xff
+					}
+				}
+				return schema.Builtin().Encode(tl.Dynamic{
+					Name:   "upload.cdnFile",
+					Fields: map[string]any{"bytes": chunk},
+				})
+			}
+			return bootstrap.FakeDefaultResult(req.Name)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cdnSrv.Close()
+
+	primary, err := DialManaged(Config{
+		Endpoint:      primarySrv.Addr(),
+		Transport:     Intermediate,
+		AuthKey:       key,
+		ServerSalt:    salt,
+		APIID:         7,
+		APIHash:       []byte("api-hash"),
+		DeviceModel:   "test",
+		SystemVersion: "test",
+		AppVersion:    "test",
+		Language:      "en",
+		DC:            2,
+		UpdateBuffer:  32,
+	}, nil, RetryPolicy{MaxAttempts: 2, Backoff: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer primary.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	loc, err := views.InputDocumentFileLocation(primary.ActiveRegistry(), 99, 88, []byte{4, 5}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cdnResolver := func(ctx context.Context, cfg Config, dc int) (Config, error) {
+		if dc != 203 {
+			t.Fatalf("unexpected CDN dc %d", dc)
+		}
+		cfg.Endpoint = cdnSrv.Addr()
+		cfg.AuthKey = append([]byte(nil), cdnKey...)
+		cfg.DC = dc
+		return cfg, nil
+	}
+
+	// 1. Clean CDN download with reupload + extra hash fetch + AES-CTR + SHA-256 verification.
+	got, res, err := TurboDownloadBytes(ctx, primary, loc, 0, TransferOptions{
+		ConnectionsPerDC:      2,
+		InFlightPerConnection: 2,
+		PartSize:              4096,
+		CDNResolver:           cdnResolver,
+	})
+	if err != nil {
+		t.Fatalf("CDN TurboDownloadBytes: %v", err)
+	}
+	if !res.CDNVerified || res.DC != 203 || res.Size != int64(len(payload)) || res.SHA256 != wantSHA || !bytes.Equal(got, payload) {
+		t.Fatalf("CDN download mismatch: verified=%v dc=%d size=%d shaMatch=%v", res.CDNVerified, res.DC, res.Size, res.SHA256 == wantSHA)
+	}
+	if reuploads.Load() < 1 || hashFetches.Load() < 1 {
+		t.Fatalf("expected reupload and extra hash fetch: reuploads=%d hashFetches=%d", reuploads.Load(), hashFetches.Load())
+	}
+
+	// 2. Tampered CDN ciphertext must fail with ErrCDNHashMismatch and never write corrupt bytes.
+	tamperCDN.Store(true)
+	_, _, err = TurboDownloadBytes(ctx, primary, loc, 0, TransferOptions{
+		ConnectionsPerDC: 1,
+		PartSize:         4096,
+		CDNResolver:      cdnResolver,
+	})
+	if !errors.Is(err, ErrCDNHashMismatch) {
+		t.Fatalf("expected ErrCDNHashMismatch on tampered CDN bytes, got %v", err)
+	}
+
+	_ = primary.Close()
+	_ = cdnSrv.Close()
+	_ = primarySrv.Close()
+}
+
+func encodeVectorOf(t *testing.T, items []tl.Dynamic) ([]byte, error) {
+	t.Helper()
+	s := schema.Builtin()
+	var buf []byte
+	buf = append(buf, 0x15, 0xc4, 0xb5, 0x1c) // vector constructor 0x1cb5c415
+	n := uint32(len(items))
+	buf = append(buf, byte(n), byte(n>>8), byte(n>>16), byte(n>>24))
+	for _, it := range items {
+		b, err := s.Encode(it)
+		if err != nil {
+			return nil, err
+		}
+		buf = append(buf, b...)
+	}
+	return buf, nil
 }

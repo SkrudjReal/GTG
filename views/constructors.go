@@ -521,6 +521,28 @@ func MsgsAllInfo(reg *tlpack.Registry, msgIDs []int64, info string) (*tlpack.Obj
 	})
 }
 
+func UploadGetCdnFile(reg *tlpack.Registry, fileToken []byte, offset int64, limit int32) (*tlpack.Object, error) {
+	return resolveReg(reg).Build("upload.getCdnFile", map[string]tlpack.Value{
+		"file_token": tlpack.VBytes(fileToken),
+		"offset":     tlpack.VInt64(offset),
+		"limit":      tlpack.VInt32(limit),
+	})
+}
+
+func UploadReuploadCdnFile(reg *tlpack.Registry, fileToken, requestToken []byte) (*tlpack.Object, error) {
+	return resolveReg(reg).Build("upload.reuploadCdnFile", map[string]tlpack.Value{
+		"file_token":    tlpack.VBytes(fileToken),
+		"request_token": tlpack.VBytes(requestToken),
+	})
+}
+
+func UploadGetCdnFileHashes(reg *tlpack.Registry, fileToken []byte, offset int64) (*tlpack.Object, error) {
+	return resolveReg(reg).Build("upload.getCdnFileHashes", map[string]tlpack.Value{
+		"file_token": tlpack.VBytes(fileToken),
+		"offset":     tlpack.VInt64(offset),
+	})
+}
+
 // Build is a convenience wrapper around reg.BuildAny for arbitrary TL methods
 // or constructors not covered by a dedicated helper.
 func Build(reg *tlpack.Registry, name string, params map[string]any) (*tlpack.Object, error) {
