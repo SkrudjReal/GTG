@@ -5,16 +5,18 @@ import (
 	"testing"
 
 	"github.com/i-execute/GTG/entities"
-	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 type sequenceCapture struct {
-	requests []tl.Dynamic
-	results  []tl.Dynamic
+	requests []string
+	fields   []map[string]tlpack.Value
+	results  []*tlpack.Object
 }
 
-func (x *sequenceCapture) Call(ctx context.Context, value tl.Dynamic) (tl.Dynamic, error) {
-	x.requests = append(x.requests, value)
+func (x *sequenceCapture) CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
+	x.requests = append(x.requests, name)
+	x.fields = append(x.fields, fields)
 	result := x.results[0]
 	x.results = x.results[1:]
 	return result, nil
@@ -25,7 +27,8 @@ func TestSendToCachedPeer(t *testing.T) {
 	if err := cache.Put(entities.Entity{ID: 7, AccessHash: 8, Kind: entities.User}); err != nil {
 		t.Fatal(err)
 	}
-	capture := &sequenceCapture{results: []tl.Dynamic{{Name: "updates", Fields: map[string]any{}}}}
+	dummy := apiObject(t, "inputPeerEmpty", nil)
+	capture := &sequenceCapture{results: []*tlpack.Object{dummy}}
 	client, err := NewWithEntities(capture, cache)
 	if err != nil {
 		t.Fatal(err)
@@ -33,18 +36,32 @@ func TestSendToCachedPeer(t *testing.T) {
 	if _, err := client.SendTo(context.Background(), 7, "hello"); err != nil {
 		t.Fatal(err)
 	}
-	request := capture.requests[0]
-	peer := request.Fields["peer"].(tl.Dynamic)
-	if request.Name != "messages.sendMessage" || peer.Name != "inputPeerUser" || peer.Fields["access_hash"] != int64(8) {
+	if capture.requests[0] != "messages.sendMessage" {
 		t.Fatal("cached peer send mismatch")
+	}
+	peer, ok := capture.fields[0]["peer"]
+	if !ok {
+		t.Fatal("peer missing")
+	}
+	peerObject, ok := peer.Object()
+	if !ok || peerObject.Plan().Name != "inputPeerUser" {
+		t.Fatal("peer kind mismatch")
+	}
+	if hash, ok := peerObject.Field("access_hash"); !ok {
+		t.Fatal("access hash missing")
+	} else if number, ok := hash.Int64(); !ok || number != 8 {
+		t.Fatal("access hash mismatch")
 	}
 }
 
 func TestResolveUsernameIngestsAndSends(t *testing.T) {
-	capture := &sequenceCapture{results: []tl.Dynamic{
-		{Name: "contacts.resolvedPeer", Fields: map[string]any{"users": []any{tl.Dynamic{Name: "user", Fields: map[string]any{"id": int64(7), "access_hash": int64(8), "username": "name"}}}}},
-		{Name: "updates", Fields: map[string]any{}},
-	}}
+	resolved := apiObject(t, "contacts.resolvedPeer", map[string]any{
+		"peer":  apiObject(t, "peerUser", map[string]any{"user_id": int64(7)}),
+		"chats": []any{},
+		"users": []any{apiObject(t, "user", map[string]any{"id": int64(7), "access_hash": int64(8), "username": "name"})},
+	})
+	dummy := apiObject(t, "inputPeerEmpty", nil)
+	capture := &sequenceCapture{results: []*tlpack.Object{resolved, dummy}}
 	client, err := NewWithEntities(capture, entities.New())
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +69,7 @@ func TestResolveUsernameIngestsAndSends(t *testing.T) {
 	if _, err := client.SendToUsername(context.Background(), "@name", "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if len(capture.requests) != 2 || capture.requests[0].Name != "contacts.resolveUsername" || capture.requests[1].Name != "messages.sendMessage" {
+	if len(capture.requests) != 2 || capture.requests[0] != "contacts.resolveUsername" || capture.requests[1] != "messages.sendMessage" {
 		t.Fatal("username resolution call sequence mismatch")
 	}
 }

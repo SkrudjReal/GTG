@@ -9,26 +9,25 @@ import (
 	"strings"
 
 	"github.com/i-execute/GTG/entities"
-	"github.com/i-execute/GTG/internal/tlgen"
-	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 var ErrAPI = errors.New("gtg: invalid API request")
 
-type Invoker interface {
-	Call(context.Context, tl.Dynamic) (tl.Dynamic, error)
+type ObjectInvoker interface {
+	CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error)
 }
 
 type Client struct {
-	invoke   Invoker
+	invoke   ObjectInvoker
 	entities *entities.Cache
 }
 
-func New(invoke Invoker) (*Client, error) {
+func New(invoke ObjectInvoker) (*Client, error) {
 	return NewWithEntities(invoke, nil)
 }
 
-func NewWithEntities(invoke Invoker, cache *entities.Cache) (*Client, error) {
+func NewWithEntities(invoke ObjectInvoker, cache *entities.Cache) (*Client, error) {
 	if invoke == nil {
 		return nil, ErrAPI
 	}
@@ -39,104 +38,137 @@ func EscapeMarkdownV2(value string) string {
 	return strings.NewReplacer("_", "\\_", "*", "\\*", "[", "\\[", "]", "\\]", "(", "\\(", ")", "\\)", "~", "\\~", "`", "\\`", ">", "\\>", "#", "\\#", "+", "\\+", "-", "\\-", "=", "\\=", "|", "\\|", "{", "\\{", "}", "\\}", ".", "\\.", "!", "\\!").Replace(value)
 }
 
-func (x *Client) SendSaved(ctx context.Context, text string) (tl.Dynamic, error) {
-	return x.send(ctx, tlgen.NewConstructorInputPeerSelf_7DA07EC9().Dynamic(), text)
-}
-
-func (x *Client) SendTo(ctx context.Context, id int64, text string) (tl.Dynamic, error) {
-	if x == nil || x.entities == nil {
-		return tl.Dynamic{}, ErrAPI
+func registryObject(name string) (*tlpack.Object, error) {
+	reg := tlpack.Current()
+	if reg == nil {
+		return nil, ErrAPI
 	}
-	peer, ok := x.entities.PeerByID(id)
+	plan, ok := reg.PlanByName(name)
 	if !ok {
-		return tl.Dynamic{}, ErrAPI
+		return nil, ErrAPI
 	}
-	return x.send(ctx, peer, text)
+	return tlpack.NewObject(plan), nil
 }
 
-func (x *Client) SendToUsername(ctx context.Context, username, text string) (tl.Dynamic, error) {
-	if x == nil || x.entities == nil {
-		return tl.Dynamic{}, ErrAPI
-	}
-	peer, ok := x.entities.PeerByUsername(username)
-	if !ok {
-		var err error
-		peer, err = x.ResolveUsername(ctx, username)
-		if err != nil {
-			return tl.Dynamic{}, err
-		}
-	}
-	return x.send(ctx, peer, text)
-}
-
-func (x *Client) ResolveUsername(ctx context.Context, username string) (tl.Dynamic, error) {
-	if x == nil || x.invoke == nil || x.entities == nil || strings.TrimSpace(username) == "" {
-		return tl.Dynamic{}, ErrAPI
-	}
-	value, err := x.invoke.Call(ctx, tlgen.MethodContactsResolveUsername_725AFBBC{FFlags1: 0, FUsername2: username}.Request())
+func (x *Client) SendSaved(ctx context.Context, text string) (*tlpack.Object, error) {
+	peer, err := registryObject("inputPeerSelf")
 	if err != nil {
-		return tl.Dynamic{}, err
+		return nil, err
 	}
-	if err := x.entities.Ingest(value); err != nil {
-		return tl.Dynamic{}, err
+	return x.send(ctx, peer, text)
+}
+
+func (x *Client) SendTo(ctx context.Context, id int64, text string) (*tlpack.Object, error) {
+	if x == nil || x.entities == nil {
+		return nil, ErrAPI
 	}
-	peer, ok := x.entities.PeerByUsername(username)
+	entity, ok := x.entities.GetID(id)
 	if !ok {
-		return tl.Dynamic{}, ErrAPI
+		return nil, ErrAPI
+	}
+	peer, err := entities.InputPeerObject(entity)
+	if err != nil {
+		return nil, ErrAPI
+	}
+	return x.send(ctx, peer, text)
+}
+
+func (x *Client) SendToUsername(ctx context.Context, username, text string) (*tlpack.Object, error) {
+	if x == nil || x.entities == nil {
+		return nil, ErrAPI
+	}
+	entity, ok := x.entities.GetUsername(username)
+	var peer *tlpack.Object
+	if ok {
+		converted, err := entities.InputPeerObject(entity)
+		if err != nil {
+			return nil, ErrAPI
+		}
+		peer = converted
+	} else {
+		resolved, err := x.ResolveUsername(ctx, username)
+		if err != nil {
+			return nil, err
+		}
+		peer = resolved
+	}
+	return x.send(ctx, peer, text)
+}
+
+func (x *Client) ResolveUsername(ctx context.Context, username string) (*tlpack.Object, error) {
+	if x == nil || x.invoke == nil || x.entities == nil || strings.TrimSpace(username) == "" {
+		return nil, ErrAPI
+	}
+	value, err := x.invoke.CallObject(ctx, "contacts.resolveUsername", map[string]tlpack.Value{
+		"username": tlpack.VString(username),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := x.entities.IngestObject(value); err != nil {
+		return nil, err
+	}
+	entity, ok := x.entities.GetUsername(username)
+	if !ok {
+		return nil, ErrAPI
+	}
+	peer, err := entities.InputPeerObject(entity)
+	if err != nil {
+		return nil, ErrAPI
 	}
 	return peer, nil
 }
 
-func (x *Client) SavedHistory(ctx context.Context, offsetID, limit int) (tl.Dynamic, error) {
+func (x *Client) SavedHistory(ctx context.Context, offsetID, limit int) (*tlpack.Object, error) {
 	if x == nil || x.invoke == nil || offsetID < 0 || offsetID > math.MaxInt32 || limit < 1 || limit > 100 {
-		return tl.Dynamic{}, ErrAPI
+		return nil, ErrAPI
 	}
-	return x.invoke.Call(ctx, tlgen.MethodMessagesGetHistory_4423E6C5{
-		FPeer1:       tlgen.NewConstructorInputPeerSelf_7DA07EC9().Dynamic(),
-		FOffsetId2:   int32(offsetID),
-		FOffsetDate3: 0,
-		FAddOffset4:  0,
-		FLimit5:      int32(limit),
-		FMaxId6:      0,
-		FMinId7:      0,
-		FHash8:       0,
-	}.Request())
+	peer, err := registryObject("inputPeerSelf")
+	if err != nil {
+		return nil, err
+	}
+	return x.invoke.CallObject(ctx, "messages.getHistory", map[string]tlpack.Value{
+		"peer":        tlpack.VObject(peer),
+		"offset_id":   tlpack.VInt32(int32(offsetID)),
+		"offset_date": tlpack.VInt32(0),
+		"add_offset":  tlpack.VInt32(0),
+		"limit":       tlpack.VInt32(int32(limit)),
+		"max_id":      tlpack.VInt32(0),
+		"min_id":      tlpack.VInt32(0),
+		"hash":        tlpack.VInt64(0),
+	})
 }
 
-func (x *Client) Dialogs(ctx context.Context, limit int) (tl.Dynamic, error) {
+func (x *Client) Dialogs(ctx context.Context, limit int) (*tlpack.Object, error) {
 	if x == nil || x.invoke == nil || limit < 1 || limit > 100 {
-		return tl.Dynamic{}, ErrAPI
+		return nil, ErrAPI
 	}
-	return x.invoke.Call(ctx, tlgen.MethodMessagesGetDialogs_A0F4CB4F{
-		FFlags1:      0,
-		FOffsetDate4: 0,
-		FOffsetId5:   0,
-		FOffsetPeer6: tlgen.NewConstructorInputPeerEmpty_7F3B18EA().Dynamic(),
-		FLimit7:      int32(limit),
-		FHash8:       0,
-	}.Request())
+	peer, err := registryObject("inputPeerEmpty")
+	if err != nil {
+		return nil, err
+	}
+	return x.invoke.CallObject(ctx, "messages.getDialogs", map[string]tlpack.Value{
+		"offset_date": tlpack.VInt32(0),
+		"offset_id":   tlpack.VInt32(0),
+		"offset_peer": tlpack.VObject(peer),
+		"limit":       tlpack.VInt32(int32(limit)),
+		"hash":        tlpack.VInt64(0),
+	})
 }
 
-func (x *Client) send(ctx context.Context, peer tl.Dynamic, text string) (tl.Dynamic, error) {
-	if x == nil || x.invoke == nil || peer.Name == "" || text == "" {
-		return tl.Dynamic{}, ErrAPI
+func (x *Client) send(ctx context.Context, peer *tlpack.Object, text string) (*tlpack.Object, error) {
+	if x == nil || x.invoke == nil || peer == nil || text == "" {
+		return nil, ErrAPI
 	}
 	var raw [8]byte
 	if _, err := rand.Read(raw[:]); err != nil {
-		return tl.Dynamic{}, err
+		return nil, err
 	}
 	randomID := int64(binary.LittleEndian.Uint64(raw[:]))
 	clear(raw[:])
-	return x.invoke.Call(ctx, tlgen.MethodMessagesSendMessage_FEF48F62{
-		FFlags1:     0,
-		FPeer10:     peer,
-		FMessage12:  text,
-		FRandomId13: randomID,
-	}.Request())
-}
-
-func clear(value []byte) {
-	for index := range value {
-		value[index] = 0
-	}
+	return x.invoke.CallObject(ctx, "messages.sendMessage", map[string]tlpack.Value{
+		"peer":      tlpack.VObject(peer),
+		"message":   tlpack.VString(text),
+		"random_id": tlpack.VInt64(randomID),
+	})
 }

@@ -4,10 +4,10 @@ import (
 	"context"
 	"sync"
 
-	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
-type Handler func(context.Context, tl.Dynamic) error
+type Handler func(context.Context, *tlpack.Object) error
 
 type Middleware func(Handler) Handler
 
@@ -41,12 +41,21 @@ func (x *Router) Handle(name string, handler Handler) error {
 	return nil
 }
 
-func (x *Router) Dispatch(ctx context.Context, update tl.Dynamic) error {
-	if x == nil || update.Name == "" {
+func (x *Router) Dispatch(ctx context.Context, update *tlpack.Object) error {
+	if x == nil {
+		return ErrAPI
+	}
+	name := ""
+	if update != nil {
+		if plan := update.Plan(); plan != nil {
+			name = plan.Name
+		}
+	}
+	if name == "" {
 		return ErrAPI
 	}
 	x.mu.RLock()
-	handler := x.handlers[update.Name]
+	handler := x.handlers[name]
 	middlewares := append([]Middleware(nil), x.middlewares...)
 	x.mu.RUnlock()
 	if handler == nil {

@@ -1107,6 +1107,12 @@ force-push, no tags by agent.
   password/prime buffers cleared, parameters destroyed); generated
   request builders and typed FromDynamic parsing are gone from auth.
   Tests green. Next: api -> runtime.
+- Stage 4.2 slice D — package `api` migrated: ObjectInvoker.CallObject,
+  methods return dynamic objects (SendSaved/SendTo/SendToUsername/
+  ResolveUsername/SavedHistory/Dialogs), Router dispatches object updates;
+  `entities.InputPeerObject` builds input peers from the hot registry
+  (legacy Dynamic InputPeer kept for runtime). Tests green. Next: runtime
+  (media + mtproto send path), then live tests L1/L2/L5/L7 + media matrix.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):
