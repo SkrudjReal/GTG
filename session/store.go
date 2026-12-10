@@ -851,7 +851,21 @@ func clearFrames(frames []storeFrame) {
 	}
 }
 
+var storePathLocks sync.Map
+
+func storePathMutex(path string) *sync.Mutex {
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	actual, _ := storePathLocks.LoadOrStore(key, &sync.Mutex{})
+	return actual.(*sync.Mutex)
+}
+
 func withStoreLock(path string, run func() error) error {
+	mu := storePathMutex(path)
+	mu.Lock()
+	defer mu.Unlock()
 	lock := path + ".lock"
 	deadline := time.Now().Add(storeLockWait)
 	for {
@@ -861,7 +875,8 @@ func withStoreLock(path string, run func() error) error {
 			defer os.Remove(lock)
 			return run()
 		}
-		if !errors.Is(err, os.ErrExist) || time.Now().After(deadline) {
+		retryable := errors.Is(err, os.ErrExist) || errors.Is(err, os.ErrPermission)
+		if !retryable || time.Now().After(deadline) {
 			return ErrStore
 		}
 		time.Sleep(storeLockInterval)

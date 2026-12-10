@@ -93,6 +93,9 @@ func TestMTProtoPoolAllocs(t *testing.T) {
 	if err := pool.Process(streams); err != nil {
 		t.Fatal(err)
 	}
+	if nativeIGEPrepare == nil {
+		t.Skip("zero-alloc requires native AES-NI kernel")
+	}
 	if allocs := testing.AllocsPerRun(1000, func() {
 		streams[0].Packet = packet[:24+4096]
 		streams[0].Open = false

@@ -1090,6 +1090,51 @@ force-push, no tags by agent.
   plain, unknown). Tests green (tlpack, client incl. e2e fake, views).
   Next: migrate updates -> auth -> api -> runtime onto InvokeObject +
   views, then delete typed paths; optional `gtg gen views` deferred.
+- Stages 4.2–7 complete (2026-12-10, `arch-v2` dynamic-first):
+  - **Embedded schema + tlpack builders**: embedded Layer 236 `.tl` snapshots
+    (`schema/builtin_api.tl`, `builtin_mtproto.tl`, `builtin_wire.tl`) via
+    `//go:embed` in `schema/builtin.go`; `schema.Resolve` (`ModePinned`,
+    `ModeTrack`, `ModeOffline`, rollback/fallback) compiles `*tlpack.Registry`
+    directly (~20 ms). Added `tlpack.Registry.Build`, `BuildAny`,
+    `ObjectToDynamic`, `DynamicToObject`; fixed `tlpack.DecodeResult` to decode
+    `rpc_error` cleanly on `Vector<...>` methods; fixed `client/object.go`
+    borrowed-slice zeroing under `clearMessages`.
+  - **Constructors & protocol views**: `views/constructors.go` (30+ schema-driven
+    constructors for peers, init/config, auth/2FA/QR, messaging, updates,
+    upload/download, MTProto service — zero hardcoded constructor hashes) and
+    `views/protocol.go` (`Config`, `DCOption`, `SentCode`, `Authorization`,
+    `LoginToken`, `ExportedAuthorization`, `AccountPassword`, `UpdatesState`,
+    `UpdatesDifference`, `UploadFile`).
+  - **Client schema & full lifecycle**: per-client atomic `schema` + `registry`
+    + `layer` slots (`SetSchema`, `SetRegistry`, `SyncSchema`); `Client` and
+    `Managed` migrated off `internal/tlgen` and `telegram/typed`; `Managed`
+    adds `Connect` (with optional auto-schema sync), `CallObject`,
+    `InvokeObject`, `InvokeAny`, `AuthorizeBot`, `GetMeUser`, `GetConfig`,
+    `ExportAuthorization`, `OnUpdate` push delivery, `PollPush`, WebSocket
+    target support, and `RunLifecycle` (keepalive + exponential reconnect
+    backoff + hooks, `goleak` verified).
+  - **Stage 4T — Parallel turbo file transfer lanes**: `client/transfer.go`
+    (`TurboUpload`, `TurboDownload`, `TurboDownloadBytes`, `TransferOptions`)
+    with N parallel authorized MTProto lane connections, strided chunks
+    (`saveFilePart` / `saveBigFilePart` / `upload.getFile`), automatic
+    cross-DC `FILE_MIGRATE_X` + `auth.exportAuthorization` /
+    `auth.importAuthorization`, SHA-256 verification, and `goleak`-clean
+    shutdown.
+  - **Consumer migration & Stage 5 deletion**: migrated `internal/bootstrap`,
+    `entities`, `updates`, `auth` (+ QR login), `api`, `runtime`, `html`,
+    `tl`, `tlpack`, root `gtg` (supporting both MTProto and BotAPI),
+    `cmd/gtg`, and `cmd/gtg-live`. Deleted `telegram/` (40 generated typed
+    packages + `types_generated.go` + `tltyped`), `internal/tlgen/` (5.2 MiB),
+    and `scripts/oracle-dump/`. Fixed Windows parallel lockfile contention in
+    `session/store.go` and `vault/file_windows.go`, plus `GOARCH=386` guards
+    in `core/`.
+  - **Stage 6 & 7 verification**: `.github/workflows/schema-update.yml`
+    switched to manual `workflow_dispatch` refreshing embedded `.tl` snapshots.
+    Tree shrank 12.00 MiB -> 3.71 MiB (-69.1%), Go lines 297,182 -> 61,938
+    (-79.2%, 0 generated TL lines), packages 83 -> 41, cold `go build -p 1 ./...`
+    wall 41.64 s. `gofmt`, `go vet`, `go vet -asmdecl ./core`, `go test ./...`,
+    12/12 examples, 6/6 `CGO_ENABLED=0` cross-builds, and 2.83M fuzz execs all
+    green; clean-room & secret scans 0 hits.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):

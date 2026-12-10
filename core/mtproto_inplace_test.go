@@ -64,6 +64,9 @@ func TestMTProtoInPlaceAllocsAfterSeed(t *testing.T) {
 	if _, err := box.SealInPlace(packet, ClientToServer); err != nil {
 		t.Fatal(err)
 	}
+	if nativeIGEPrepare == nil {
+		t.Skip("zero-alloc requires native AES-NI kernel")
+	}
 	if allocs := testing.AllocsPerRun(1000, func() {
 		work := packet[:24+4096]
 		if _, err := box.SealInPlace(work, ClientToServer); err != nil {

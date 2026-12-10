@@ -1,11 +1,9 @@
 # Architecture V2 — migration to dynamic-first internals
 
-Status: **Stage 0 — inventory & baseline measurements (2026-12-08)**.
-Nothing in this document is a promise; it records the «before» state and the
-migration plan. Public API breakage is allowed (0.0.x); see MIGRATION.md.
+Status: **Stages 0–7 complete on `arch-v2` (2026-12-10)**.
+Public API breakage is documented in `docs/MIGRATION.md`.
 
-Work branch: `arch-v2` (both repositories). `main` (GTG `294f744`, GTG-bench
-`b162c86`) is the untouched oracle for differential tests and may not be
+Work branch: `arch-v2`. `main` (`294f744`) remains untouched and is never
 force-pushed or merged without owner approval.
 
 ## Why
@@ -164,3 +162,26 @@ hand-maintained table or is replaced by runtime schema compilation).
 
 Optimization work is explicitly out of scope for this migration (owner
 directive); correctness, payload size and buildability are the metrics.
+
+## Before / After measurements (Stage 7 — 2026-12-10)
+
+| Metric | Before (`main` @ `294f744`) | After (`arch-v2`) | Delta |
+| --- | --- | --- | --- |
+| Tracked / working tree bytes | 12,579,356 B (**12.00 MiB**) | 3,885,109 B (**3.71 MiB**) | **-69.1%** |
+| Go files | 276 | 257 | -19 |
+| Go lines — generated TL | **242,534** | **0** | **-100%** |
+| Go lines — generated total (incl. `botapi`) | **255,222** | **12,688** | **-95.0%** |
+| Go lines — hand-written (non-test) | 28,870 | 33,779 | +4,909 |
+| Go lines — tests | 13,090 | 15,471 | +2,381 |
+| Go lines — total | 297,182 | **61,938** | **-79.2%** |
+| Packages in module | 83 (42 generated) | **41** (0 generated TL) | **-50.6%** |
+| Cold build wall (`go clean -cache && go build -p 1 ./...`) | 596.8 s (2-CPU Linux) | **41.64 s** (Windows Go 1.27.4) | **~14x faster** |
+| Embedded TL layer | 233 (generated Go tables) | **236** (`//go:embed` `.tl` snapshots, ~315 KiB) | +3 layers, 0 codegen |
+
+Verification summary on `arch-v2`:
+- `gofmt -l .` clean; `go vet ./...` and `go vet -asmdecl ./core` pass.
+- `go test ./... -count=1` passes across all 41 packages (including `goleak` lifecycle, turbo lane, and end-to-end fake checks).
+- All 12 local examples pass (`examples/*`).
+- `CGO_ENABLED=0` cross-builds pass for `linux/{amd64,arm64,386}` and `windows/{amd64,arm64,386}`.
+- Fuzz smoke: `tlpack.FuzzDecode` (1,019,608 execs), `tlpack.FuzzCompile` (741,319 execs), `tl.FuzzDynamicDecode` (1,074,214 execs) — 0 crashes.
+- Clean-room and secret-pattern scans: 0 hits.

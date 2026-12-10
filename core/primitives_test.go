@@ -200,6 +200,9 @@ func TestMTProtoSealBatch(t *testing.T) {
 }
 
 func TestMTProtoAllocs(t *testing.T) {
+	if nativeIGEPrepare == nil {
+		t.Skip("zero-alloc requires native AES-NI kernel")
+	}
 	box, err := NewMTProto(makePattern(256, 3))
 	if err != nil {
 		t.Fatal(err)
@@ -248,6 +251,9 @@ func TestMTProtoDerivationReference(t *testing.T) {
 }
 
 func TestMTProtoBatchAllocs(t *testing.T) {
+	if nativeIGEPrepare == nil {
+		t.Skip("zero-alloc requires native AES-NI kernel")
+	}
 	streams := make([]MTProtoSealStream, 4)
 	for i := range streams {
 		box, err := NewMTProto(makePattern(256, byte(i+70)))

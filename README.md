@@ -1,6 +1,6 @@
 # GTG
 
-GTG is a pure-Go MIT-licensed foundation for Telegram MTProto work. The module path is `github.com/i-execute/GTG`. It has no cgo dependency.
+GTG is a dynamic-first, pure-Go MIT-licensed library for Telegram MTProto and Bot API work. The module path is `github.com/i-execute/GTG`. It has no cgo dependency and compiles TL plans directly from embedded or live-synced `.tl` schemas at runtime without committed generated TL Go packages.
 
 ## Status
 
@@ -20,14 +20,21 @@ client, _ := runtime.NewClient(runtime.WithTransport(runtime.TransportBotAPI), r
 _ = client.Run(ctx)
 ```
 
-User side (MTProto, five lines with an explicit caller):
+User / MTProto side (dynamic-first, zero generated TL types):
 
 ```go
 result, _ := bootstrap.CreateAuthKeyDC(ctx, endpoint, bootstrap.Intermediate, false, 2) // or restore from vault
-cfg := client.Config{Endpoint: result.Endpoint, Transport: client.Intermediate, AuthKey: result.AuthKey, ServerSalt: result.ServerSalt, APIID: apiID, APIHash: []byte(apiHash), DeviceModel: "gtg", SystemVersion: "go", AppVersion: "0.2", Language: "en"}
-caller, _ := client.Dial(ctx, cfg) // explicit transport, no globals
-bot, _ := gtg.NewBot(gtg.WithTransport(gtg.MTProto), gtg.WithMTProto(caller), gtg.WithBotToken(token), gtg.WithAPI(apiID, apiHash))
-_, _ = bot.Authorize(ctx) // then bot.Send(ctx, peer, runtime.Plain("hello"))
+cfg := client.Config{
+    Endpoint: result.Endpoint, Transport: client.Intermediate,
+    AuthKey: result.AuthKey, ServerSalt: result.ServerSalt,
+    APIID: apiID, APIHash: []byte(apiHash),
+    DeviceModel: "gtg", SystemVersion: "go", AppVersion: "0.2", Language: "en",
+    Schema: &schema.ResolveOptions{Mode: schema.ModeTrack, CacheDir: cacheDir, Fallback: true}, // optional auto-schema sync
+}
+managed, _ := client.DialManaged(cfg, resolver, client.RetryPolicy{MaxAttempts: 3, Backoff: 100 * time.Millisecond, MaxFloodWait: 30 * time.Second})
+_ = managed.Connect(ctx)
+bot, _ := gtg.NewBot(gtg.WithTransport(gtg.MTProto), gtg.WithMTProto(managed), gtg.WithBotToken(token), gtg.WithAPI(apiID, apiHash))
+_, _ = bot.Authorize(ctx) // then bot.Send(ctx, peer, runtime.Plain("hello")) or bot.Invoke(ctx, "help.getConfig", nil)
 ```
 
 A complete runnable echo bot lives in `examples/echo-bot` and `cmd/gtg-live` (step L9).
@@ -103,28 +110,17 @@ CI (`.github/workflows/ci.yml`) runs build/test/vet on ubuntu and windows, `-rac
 
 ## Schema layer
 
-The lock in `schema/telegram.lock.json` pins the exact TDLib commit, protocol layer, and SHA-256 digests of the Telegram API and MTProto schemas. Generation verifies digests and rejects mismatches.
+GTG embeds pinned Layer 236 Telegram API and MTProto `.tl` snapshots directly in `schema/` (`//go:embed`) and compiles compact encode/decode plans in `tlpack.Registry` at load time (~20 ms, zero generated TL Go code).
 
-Fetch the current TDLib schema, update the lock, and regenerate deterministically:
-
-```text
-go run ./cmd/tlgen -layer latest
-```
-
-Or pin a specific TDLib commit:
+Clients can track newer Telegram Desktop layers at runtime without rebuilding (`schema.ModeTrack` with ETag caching, CRC32/structural validation, and rollback to cache or embedded builtin via `client.SyncSchema` / `Config.Schema`), or refresh local cache via the CLI:
 
 ```text
-go run ./cmd/tlgen -layer <40-character-commit>
+go run ./cmd/gtg schema fetch
+go run ./cmd/gtg schema diff
+go run ./cmd/gtg schema verify
 ```
 
-Offline generation from local schema inputs remains available:
-
-```text
-scripts/update-schema.sh <revision> <layer> <telegram-schema> <mtproto-schema>
-go run ./cmd/tlgen -input telegram_api.tl,mtproto_api.tl
-```
-
-Run the test suite after regeneration. The public typed facade is in `telegram`; the dynamic codec is in `tl`. The scheduled GitHub workflow (`.github/workflows/schema-update.yml`) performs the same update and opens a pull request when the locked schema changes, using only the default `GITHUB_TOKEN`.
+Thin hand-written read views and schema-driven request constructors live in `views/`; arbitrary methods (including future Telegram methods) run directly via `client.InvokeAny` / `client.InvokeObject`. Parallel multi-lane MTProto file transfers (`client.TurboUpload`, `client.TurboDownload`) support strided chunks and automatic cross-DC authorization export/import.
 
 ## Telethon / Pyrogram StringSession compatibility
 
