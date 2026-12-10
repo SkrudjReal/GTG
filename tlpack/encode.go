@@ -71,7 +71,7 @@ func (e *encoder) fields(obj *Object) error {
 		any := false
 		all := true
 		for _, ord := range members {
-			present := obj.values[ord].kind != KindInvalid
+			present := obj.values[ord].kind != KindInvalid && !(obj.values[ord].kind == KindTrue && obj.values[ord].i == 0)
 			if present {
 				any = true
 			} else {

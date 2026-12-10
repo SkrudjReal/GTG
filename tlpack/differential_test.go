@@ -8,7 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/internal/tlparse"
+	"github.com/i-execute/GTG/tl"
 )
 
 func objectFromJSON(reg *Registry, plan *Plan, raw map[string]any) (*Object, bool) {
@@ -146,7 +147,18 @@ func TestDifferentialOracle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decls := tlgen.Schema().Declarations()
+	var decls []tl.Declaration
+	for _, file := range []string{"../schema/builtin_api.tl", "../schema/builtin_mtproto.tl", "../schema/builtin_wire.tl"} {
+		src, readErr := os.ReadFile(file)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		parsed, parseErr := tlparse.Parse(src)
+		if parseErr != nil {
+			t.Fatal(parseErr)
+		}
+		decls = append(decls, parsed...)
+	}
 	reg, err := Compile(decls)
 	if err != nil {
 		t.Fatal(err)

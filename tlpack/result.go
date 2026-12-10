@@ -1,8 +1,26 @@
 package tlpack
 
-import "strings"
+import (
+	"encoding/binary"
+	"strings"
+)
 
 func DecodeResult(reg *Registry, data []byte, limits Limits, resultExpr string) (Value, *Unknown, error) {
+	if reg == nil {
+		return Value{}, nil, ErrRegistry
+	}
+	if len(data) >= 4 {
+		if errPlan, ok := reg.PlanByName("rpc_error"); ok && binary.LittleEndian.Uint32(data[:4]) == errPlan.Constructor {
+			obj, unknown, err := DecodeWith(reg, data, limits)
+			if err != nil {
+				return Value{}, nil, err
+			}
+			if unknown != nil {
+				return Value{}, unknown, nil
+			}
+			return VObject(obj), nil, nil
+		}
+	}
 	boxed, item, ok := vectorResult(resultExpr)
 	if !ok {
 		obj, unknown, err := DecodeWith(reg, data, limits)
@@ -17,9 +35,6 @@ func DecodeResult(reg *Registry, data []byte, limits Limits, resultExpr string) 
 	limits, normalized := limits.normalized()
 	if !normalized || len(data) > limits.MaxInput {
 		return Value{}, nil, ErrLimit
-	}
-	if reg == nil {
-		return Value{}, nil, ErrRegistry
 	}
 	in := decoder{data: data, limits: limits, reg: reg, arena: &Arena{}, root: data}
 	if boxed {

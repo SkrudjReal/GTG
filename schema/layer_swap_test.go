@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/schema"
 )
 
@@ -45,8 +44,8 @@ func fixtureValidateOptions(builtinLayer int) schema.ValidateOptions {
 // the builtin one, and an oversized bundle.
 func TestAdjacentLayerSwap(t *testing.T) {
 	ctx := context.Background()
-	opts := fixtureValidateOptions(tlgen.Layer)
-	runtime := schema.NewRuntime(schema.ModeTrack, tlgen.Schema(), tlgen.Layer, false)
+	opts := fixtureValidateOptions(233)
+	runtime := schema.NewRuntime(schema.ModeTrack, schema.Builtin(), 233, false)
 
 	// Load layer 236 and adopt it.
 	report236, schema236, err := schema.Validate(ctx, desktopBundle(t, 236), opts)
@@ -81,14 +80,14 @@ func TestAdjacentLayerSwap(t *testing.T) {
 
 	// Rollback trigger: a bundle below the builtin layer is rejected and the
 	// active layer stays untouched unless allow-lower is set.
-	strict := schema.NewRuntime(schema.ModeTrack, tlgen.Schema(), 237, false)
+	strict := schema.NewRuntime(schema.ModeTrack, schema.Builtin(), 237, false)
 	if err := strict.AdoptValidated(&schema.Accepted{Schema: schema236, Layer: 236}, report236, desktopBundle(t, 236).Meta); err == nil {
 		t.Fatal("layer below builtin must be rejected")
 	}
 	if got := runtime.Current().Layer; got != 237 {
 		t.Fatalf("rejected lower layer must not change Current().Layer, got %d", got)
 	}
-	lenient := schema.NewRuntime(schema.ModeTrack, tlgen.Schema(), 237, true)
+	lenient := schema.NewRuntime(schema.ModeTrack, schema.Builtin(), 237, true)
 	if err := lenient.AdoptValidated(&schema.Accepted{Schema: schema236, Layer: 236}, report236, desktopBundle(t, 236).Meta); err != nil {
 		t.Fatalf("allow-lower must accept: %v", err)
 	}
