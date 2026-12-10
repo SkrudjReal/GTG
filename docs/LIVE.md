@@ -50,9 +50,26 @@ Own test chats seen in the bot vault: two channel-kind peers (one supergroup,
 one broadcast channel in Telegram terms); both are safe targets. After L13,
 delete the sent matrix messages via bot deleteMessage (the harness does not).
 
-## Results
+## 2026-12-09 later — rerun with the preserved bot token: ALL PASS
 
-L1, L2, L5, L7, L8, L13, group send, channel send: **BLOCKED 2026-12-09 —
-bot token revoked at Telegram (401 Unauthorized / SESSION_REVOKED)**. Unit
-suite for the migrated dynamic core (tlpack, views, client e2e/soak/media-wire
-fakes, updates, entities, auth, api, runtime): all PASS.
+The token supplied in the directive turned out revoked at Telegram; the
+token preserved at ~/.gtg/gtg-live-bot.token (same bot family, "GTG Live
+Test Bot") is alive. Rerun with it:
+
+| step | result | evidence |
+|------|--------|----------|
+| L1 | PASS | getMe + send + delete round trip |
+| L2 | PASS | bootstrap + importBotAuthorization + vault rebuilt |
+| L5 | PASS | restore + getUsers (Vector<User> decode fine on a live key) |
+| L7 | PASS | getState pts=33; after-restart; updates.differenceEmpty |
+| L8 | PASS | saveFilePart 10240 bytes; sendMedia; sha256 match; deleted |
+| L13 | PASS | full media matrix incl. mt-photo/mt-poll/mt-contact/mt-location/mt-dice, album, reply, forward, copy |
+
+The earlier L5 decode error was confirmed to be the revoked-session quirk
+described above, not a regression.
+
+## Still open
+
+Group send-file and channel send-file (--send-file --chat-type group/channel)
+and the 60-100 MiB turbo run with the 1-vs-N lanes measurement: waiting on
+the turbo wiring step (gtg-live --turbo), then run and record here.

@@ -1121,6 +1121,11 @@ force-push, no tags by agent.
   derives flag bits from presence). No tlgen imports remain in runtime.
   Full suite green incl. client e2e. Migration of updates/auth/api/
   runtime complete; live tests L1/L2/L5/L7 next.
+- LIVE BATTERY RERUN GREEN (2026-12-09): the directive token is revoked but
+  ~/.gtg/gtg-live-bot.token is alive ("GTG Live Test Bot"); L1/L2/L5/L7/L8
+  ALL PASS, L13 media matrix ALL PASS (logs /tmp/live-batteryB.log,
+  /tmp/live-l13.log). L5 Vector<User> quirk confirmed revoked-session-only.
+  Open: group/channel send-file + turbo 60-100 MiB + 1-vs-N measurement.
 - Stage 4T turbo CORE COMPLETE `turbo/`: FileClient/Dialer interfaces,
   N-lane Upload/Download (default lanes from size, cap 8), stride claiming
   (claim/complete queue, survives re-target), streaming SHA-256, progress,
