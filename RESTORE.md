@@ -20,6 +20,13 @@ same steps and verifies with `go vet ./...`.
 from the worktree. schema/testdata stays in the main tree on purpose: it is
 embedded at runtime by schema/builtin.go and is not test material.
 
+## Audit
+
+The archive holds exactly the release-essential tests (see docs/TEST-AUDIT.md):
+protocol/session/crypto/codec invariants. Benchmarks (superseded by GTG-bench),
+live-network tests (documented in docs/LIVE.md), soak runs, environment-heavy
+telethon diffs and cosmetic tests are not part of the release gate.
+
 ## Contents
 
 - every *_test.go file at its original path
