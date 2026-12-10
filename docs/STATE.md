@@ -1,5 +1,26 @@
 # Project state
 
+## Этапы 5-6 завершены (2026-12-10)
+
+Этап 5: сгенерированный код удалён (internal/tlgen types+registry 166k строк,
+telegram/typed+tltyped, client/{as,typed,invoke}); gtg-live на ручные tl.Dynamic
+(req.go), фасад gtg.go на ObjectInvoker+tlpack, bootstrap на snake_case имена;
+реестр схемы строится из schema/testdata/*.tl (schema/builtin.go) + rpc_result/
+msg_container вручную, слой из «// LAYER 237». Проверки: build/vet чисто, тесты и
+race зелёные, кросс-сборка 6/6, память cold build -p 1 792.6 МиБ (было 902.6).
+Коммит 2f16d41; botapi/catalog_generated.go — вне объёма (оговорено владельцу).
+
+Этап 6: schema-update.yml manual-only; GTG-bench пинит GTG v0.0.0-20261210113142-
+ab6042740f71 (tidy+verify, версия GTG в отчётах/kernels.json через build info);
+scan-traces.sh ноль находок + denylist garble-конфигов; коллизия доков устранена
+(ab60427). HEAD: GTG 25a4b81, GTG-bench 62696cb.
+
+Далее — этап 7: tests-archive (тесты+фикстуры+README) отдельной веткой,
+restore-tests.sh + strip-tests.sh, ci.yml накладывает архив, ARCHITECTURE-V2.md
+(таблица до/после + crypto agility/turbo/пост-квант/обфускация), MIGRATION.md,
+финальный отчёт ≤900 симв → СТОП.
+
+
 ## next-r8 — padded intermediate fix, crash recovery, A1/A2/A3 (2026-12-08)
 
 - Фикс padded intermediate (RandomizedIntermediate, тег 0xdddddddd): чтение
