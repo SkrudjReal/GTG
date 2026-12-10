@@ -3,17 +3,18 @@ package client
 import (
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
+	"github.com/i-execute/GTG/tl"
 )
 
 func BenchmarkRPCResultDecode(b *testing.B) {
-	schema := tlgen.Schema()
-	encoded, err := schema.Encode(tlgen.ConstructorError_C4B9F9BB{FCode1: 420, FText2: "FLOOD_WAIT_10"}.Dynamic())
+	s := schema.Builtin()
+	encoded, err := s.Encode(tl.Dynamic{Name: "error", Fields: map[string]any{"code": int32(420), "text": "FLOOD_WAIT_10"}})
 	if err != nil {
 		b.Fatal(err)
 	}
 	instance := &Client{}
-	instance.schema.Store(schema)
+	instance.schema.Store(s)
 	b.ReportAllocs()
 	for b.Loop() {
 		value, matched, err := instance.decodeResult(encoded, "")

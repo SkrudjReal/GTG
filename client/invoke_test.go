@@ -9,13 +9,14 @@ import (
 
 	"github.com/i-execute/GTG/core"
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/views"
 )
 
 func typingDeclaration(t *testing.T) tl.Declaration {
 	t.Helper()
-	declaration, ok := tlgen.Schema().Declaration("messages.setTyping")
+	declaration, ok := schema.Builtin().Declaration("messages.setTyping")
 	if !ok {
 		t.Fatal("setTyping missing")
 	}
@@ -24,7 +25,7 @@ func typingDeclaration(t *testing.T) tl.Declaration {
 
 func sendDeclaration(t *testing.T) tl.Declaration {
 	t.Helper()
-	declaration, ok := tlgen.Schema().Declaration("messages.sendMessage")
+	declaration, ok := schema.Builtin().Declaration("messages.sendMessage")
 	if !ok {
 		t.Fatal("sendMessage missing")
 	}
@@ -43,8 +44,8 @@ func mergeParams(base, extra Params) Params {
 }
 
 func TestPrepareParamsNormalizesValues(t *testing.T) {
-	schema := tlgen.Schema()
-	prepared, err := prepareParams(schema, typingDeclaration(t), Params{
+	s := schema.Builtin()
+	prepared, err := prepareParams(s, typingDeclaration(t), Params{
 		"peer":       map[string]any{"_": "inputPeerSelf"},
 		"action":     map[string]any{"_": "sendMessageTypingAction"},
 		"top_msg_id": float64(7),
@@ -66,7 +67,7 @@ func TestPrepareParamsNormalizesValues(t *testing.T) {
 }
 
 func TestPrepareParamsRejectsBadInput(t *testing.T) {
-	schema := tlgen.Schema()
+	s := schema.Builtin()
 	declaration := sendDeclaration(t)
 	self := Params{"peer": map[string]any{"_": "inputPeerSelf"}}
 	cases := []struct {
@@ -82,7 +83,7 @@ func TestPrepareParamsRejectsBadInput(t *testing.T) {
 	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
-			_, err := prepareParams(schema, declaration, item.params)
+			_, err := prepareParams(s, declaration, item.params)
 			if err == nil || !errors.Is(err, ErrParam) {
 				t.Fatalf("err = %v", err)
 			}
@@ -94,12 +95,12 @@ func TestPrepareParamsRejectsBadInput(t *testing.T) {
 }
 
 func TestPrepareParamsBoolAndVectors(t *testing.T) {
-	schema := tlgen.Schema()
-	declaration, ok := schema.Declaration("messages.deleteMessages")
+	s := schema.Builtin()
+	declaration, ok := s.Declaration("messages.deleteMessages")
 	if !ok {
 		t.Fatal("deleteMessages missing")
 	}
-	prepared, err := prepareParams(schema, declaration, Params{
+	prepared, err := prepareParams(s, declaration, Params{
 		"id":     []int32{1, 2, 3},
 		"revoke": true,
 	})
@@ -144,27 +145,27 @@ func TestAsConvertsKnownConstructors(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := &Result{value: dynamic}
-	converted, ok := As[tlgen.ConstructorMessage_7600B9D3](result)
+	converted, ok := As[views.Message](result)
 	if !ok {
 		t.Fatal("As[message] failed")
 	}
-	if converted.FId18 != 42 {
-		t.Fatalf("id = %d", converted.FId18)
+	if id, _ := converted.ID(); id != 42 {
+		t.Fatalf("id = %d", id)
 	}
-	if _, ok := As[tlgen.ConstructorUser_B1B8CC83](result); ok {
+	if _, ok := As[views.User](result); ok {
 		t.Fatal("message must not convert to user")
 	}
-	if _, ok := As[tlgen.ConstructorMessage_7600B9D3](nil); ok {
+	if _, ok := As[views.Message](nil); ok {
 		t.Fatal("nil result must not convert")
 	}
 }
 
 func TestSetSchemaSwitchesLayerAtomically(t *testing.T) {
 	client := &Client{initialized: true}
-	if client.ActiveLayer() != tlgen.Layer {
+	if client.ActiveLayer() != schema.BuiltinLayer() {
 		t.Fatalf("default layer = %d", client.ActiveLayer())
 	}
-	next := tlgen.Schema()
+	next := schema.Builtin()
 	if err := client.SetSchema(next, 999); err != nil {
 		t.Fatalf("set: %v", err)
 	}
@@ -225,7 +226,7 @@ func TestInvokeEndToEndOverFake(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			return tlgen.Schema().Encode(payload)
+			return schema.Builtin().Encode(payload)
 		}
 		return bootstrap.FakeDefaultResult(request.Name)
 	})

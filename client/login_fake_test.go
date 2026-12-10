@@ -11,7 +11,7 @@ import (
 
 	"github.com/i-execute/GTG/core"
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -134,7 +134,7 @@ func paddedIntForTest(value *big.Int) []byte {
 }
 
 func encodeFakeResult(value tl.Dynamic) ([]byte, error) {
-	return tlgen.Schema().Encode(value)
+	return schema.Builtin().Encode(value)
 }
 
 func fakeRpcError(code int32, message string) tl.Dynamic {

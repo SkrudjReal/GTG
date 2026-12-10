@@ -3,33 +3,10 @@ package client
 import (
 	"context"
 	"fmt"
-	"sync"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/tlpack"
 )
-
-var (
-	defaultRegistryOnce sync.Once
-	defaultRegistry     *tlpack.Registry
-)
-
-func registryNow() *tlpack.Registry {
-	if reg := tlpack.Current(); reg != nil {
-		return reg
-	}
-	defaultRegistryOnce.Do(func() {
-		reg, err := tlpack.Compile(tlgen.Schema().Declarations())
-		if err == nil {
-			defaultRegistry = reg
-			tlpack.Set(reg)
-		}
-	})
-	if reg := tlpack.Current(); reg != nil {
-		return reg
-	}
-	return defaultRegistry
-}
 
 type ObjectResult struct {
 	object  *tlpack.Object
@@ -65,30 +42,42 @@ func (r *ObjectResult) At(path string) (tlpack.Value, bool) {
 	return r.object.At(path)
 }
 
-func (x *Client) InvokeObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*ObjectResult, error) {
-	if x == nil || name == "" {
+// Dynamic converts the ObjectResult into a legacy tl.Dynamic representation.
+func (r *ObjectResult) Dynamic() tl.Dynamic {
+	if r == nil {
+		return tl.Dynamic{}
+	}
+	if r.object != nil {
+		return tlpack.ObjectToDynamic(r.object)
+	}
+	if r.list != nil {
+		items := make([]any, len(r.list))
+		for i, item := range r.list {
+			if converted, ok := tlpack.ValueToAny(item); ok {
+				items[i] = converted
+			}
+		}
+		return tl.Dynamic{Name: "Vector", Fields: map[string]any{"items": items}}
+	}
+	if r.unknown != nil {
+		return tl.Dynamic{Name: "unknown", Fields: map[string]any{
+			"_":    "unknownConstructor",
+			"_cid": r.unknown.ID,
+			"_raw": append([]byte(nil), r.unknown.Raw...),
+		}}
+	}
+	return tl.Dynamic{}
+}
+
+// CallObject encodes and sends a pre-built tlpack.Object (typically produced by
+// views.* constructors or reg.Build/BuildAny) and returns the decoded result.
+func (x *Client) CallObject(ctx context.Context, req *tlpack.Object) (*ObjectResult, error) {
+	if x == nil || req == nil || req.Plan() == nil {
 		return nil, ErrRPC
 	}
-	reg := registryNow()
+	reg := x.registryNow()
 	if reg == nil {
 		return nil, ErrRPC
-	}
-	plan, ok := reg.PlanByName(name)
-	if !ok || !plan.Function {
-		return nil, fmt.Errorf("%w: unknown method %q", ErrRPC, name)
-	}
-	for key := range fields {
-		if _, ok := plan.FieldIndex(key); !ok {
-			return nil, fmt.Errorf("%w: %s: unknown field %q", ErrParam, name, key)
-		}
-	}
-	obj := tlpack.NewObject(plan)
-	for key, value := range fields {
-		obj.Set(key, value)
-	}
-	request, err := tlpack.Encode(obj)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrParam, name, err)
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -100,13 +89,23 @@ func (x *Client) InvokeObject(ctx context.Context, name string, fields map[strin
 			return nil, err
 		}
 	}
+	return x.callObjectLocked(ctx, reg, req)
+}
+
+func (x *Client) callObjectLocked(ctx context.Context, reg *tlpack.Registry, req *tlpack.Object) (*ObjectResult, error) {
+	request, err := tlpack.Encode(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrParam, req.Plan().Name, err)
+	}
+	defer clear(request)
 	requestID, messages, err := x.session.Exchange(ctx, request)
 	if err != nil {
 		return nil, err
 	}
 	defer clearMessages(messages)
+	x.emitPushMessages(messages, reg, requestID)
 	for _, message := range messages {
-		result, matched, err := x.decodeObjectRPCResult(message, requestID, reg, plan.Result)
+		result, matched, err := x.decodeObjectRPCResult(message, requestID, reg, req.Plan().Result)
 		if err != nil {
 			return nil, err
 		}
@@ -115,6 +114,46 @@ func (x *Client) InvokeObject(ctx context.Context, name string, fields map[strin
 		}
 	}
 	return nil, fmt.Errorf("%w: response did not match request", ErrRPC)
+}
+
+func (x *Client) InvokeObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*ObjectResult, error) {
+	if x == nil || name == "" {
+		return nil, ErrRPC
+	}
+	reg := x.registryNow()
+	if reg == nil {
+		return nil, ErrRPC
+	}
+	plan, ok := reg.PlanByName(name)
+	if !ok || !plan.Function {
+		return nil, fmt.Errorf("%w: unknown method %q", ErrRPC, name)
+	}
+	obj, err := reg.Build(name, fields)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrParam, err)
+	}
+	return x.CallObject(ctx, obj)
+}
+
+// InvokeAny builds and invokes any Telegram API method directly by name using
+// native Go parameter values (no generated types or hardcoded constructor IDs).
+func (x *Client) InvokeAny(ctx context.Context, name string, params Params) (*ObjectResult, error) {
+	if x == nil || name == "" {
+		return nil, ErrRPC
+	}
+	reg := x.registryNow()
+	if reg == nil {
+		return nil, ErrRPC
+	}
+	plan, ok := reg.PlanByName(name)
+	if !ok || !plan.Function {
+		return nil, fmt.Errorf("%w: unknown method %q", ErrRPC, name)
+	}
+	obj, err := reg.BuildAny(name, map[string]any(params))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrParam, err)
+	}
+	return x.CallObject(ctx, obj)
 }
 
 func (x *Client) decodeObjectRPCResult(message []byte, requestID uint64, reg *tlpack.Registry, resultExpr string) (*ObjectResult, bool, error) {
@@ -151,7 +190,11 @@ func (x *Client) decodeObjectResult(data []byte, reg *tlpack.Registry, resultExp
 		return &ObjectResult{unknown: unknown}, true, nil
 	}
 	if list, ok := value.List(); ok {
-		return &ObjectResult{list: list}, true, nil
+		owned := make([]tlpack.Value, len(list))
+		for i := range list {
+			owned[i] = list[i].Copy()
+		}
+		return &ObjectResult{list: owned}, true, nil
 	}
 	obj, ok := value.Object()
 	if !ok {
@@ -167,5 +210,5 @@ func (x *Client) decodeObjectResult(data []byte, reg *tlpack.Registry, resultExp
 		}
 		return nil, true, parseRPCError(int(number), text)
 	}
-	return &ObjectResult{object: obj}, true, nil
+	return &ObjectResult{object: obj.Copy()}, true, nil
 }

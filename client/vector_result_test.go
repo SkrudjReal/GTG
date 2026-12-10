@@ -4,11 +4,11 @@ import (
 	"encoding/binary"
 	"testing"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 )
 
 func TestDecodeRPCResultRootVector(t *testing.T) {
-	schema := tlgen.Schema()
+	s := schema.Builtin()
 	payload := make([]byte, 12)
 	binary.LittleEndian.PutUint32(payload[0:], 0x1cb5c415)
 	binary.LittleEndian.PutUint32(payload[4:], 1)
@@ -18,7 +18,7 @@ func TestDecodeRPCResultRootVector(t *testing.T) {
 	binary.LittleEndian.PutUint64(message[4:], 7)
 	copy(message[12:], payload)
 	instance := &Client{}
-	instance.schema.Store(schema)
+	instance.schema.Store(s)
 	value, matched, err := instance.decodeRPCResult(message, 7, "Vector<Bool>")
 	if err != nil || !matched {
 		t.Fatalf("decode failed: %v matched=%v", err, matched)

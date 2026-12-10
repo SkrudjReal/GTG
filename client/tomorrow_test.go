@@ -8,7 +8,6 @@ import (
 
 	"github.com/i-execute/GTG/core"
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
@@ -28,7 +27,7 @@ func tomorrowSchemas(t *testing.T) (merged237 *tl.Schema, plain236 *tl.Schema) {
 	api236 := read("desktop_api_layer236.tl")
 	mtproto := read("desktop_mtproto.tl")
 	options := schema.ValidateOptions{
-		BuiltinLayer: tlgen.Layer,
+		BuiltinLayer: schema.BuiltinLayer(),
 		BuiltinDecls: 2657,
 		TDLibLayer:   func(context.Context) (int, error) { return 234, nil },
 	}
@@ -38,7 +37,7 @@ func tomorrowSchemas(t *testing.T) (merged237 *tl.Schema, plain236 *tl.Schema) {
 	if err != nil {
 		t.Fatalf("layer 237 fixture must validate: %v", err)
 	}
-	merged237, err = schema.Merge(parsed237, tlgen.Schema())
+	merged237, err = schema.Merge(parsed237, schema.Builtin())
 	if err != nil {
 		t.Fatal(err)
 	}

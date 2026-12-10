@@ -4,16 +4,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
+	"github.com/i-execute/GTG/tl"
 )
 
 func TestFutureSaltSelectionAndServiceParse(t *testing.T) {
 	session := &EncryptedSession{}
 	values := []any{
-		tlgen.ConstructorFutureSalt_0949D9DC{FValidSince1: 10, FValidUntil2: 20, FSalt3: 101}.Dynamic(),
-		tlgen.ConstructorFutureSalt_0949D9DC{FValidSince1: 20, FValidUntil2: 30, FSalt3: 202}.Dynamic(),
+		tl.Dynamic{Name: "future_salt", Fields: map[string]any{"valid_since": int32(10), "valid_until": int32(20), "salt": int64(101)}},
+		tl.Dynamic{Name: "future_salt", Fields: map[string]any{"valid_since": int32(20), "valid_until": int32(30), "salt": int64(202)}},
 	}
-	body, err := tlgen.Schema().Encode(tlgen.ConstructorFutureSalts_AE500895{FReqMsgId1: 1, FNow2: 12, FSalts3: values}.Dynamic())
+	body, err := schema.Builtin().Encode(tl.Dynamic{Name: "future_salts", Fields: map[string]any{"req_msg_id": int64(1), "now": int32(12), "salts": values}})
 	if err != nil {
 		t.Fatal(err)
 	}

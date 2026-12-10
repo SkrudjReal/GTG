@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -95,7 +95,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		next[0] = 9
 		server.SetSalt(next)
 		server.BadSaltOnce.Store(true)
-		if _, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := connection.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("call: %v", err)
 		}
 		salt, _, ok := connection.SessionState()
@@ -109,7 +109,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		defer cancel()
 		server, connection, _ := startFakeClient(t, nil)
 		server.BadMsgOnce.Store(true)
-		if _, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := connection.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("call: %v", err)
 		}
 	})
@@ -119,7 +119,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		defer cancel()
 		server, connection, _ := startFakeClient(t, nil)
 		server.GzipOnce.Store(true)
-		value, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request())
+		value, err := connection.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}})
 		if err != nil {
 			t.Fatalf("call: %v", err)
 		}
@@ -137,7 +137,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		server.SetSalt(next)
 		server.ContainerOnce.Store(true)
 		server.NewSessionOnce.Store(true)
-		if _, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := connection.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("call: %v", err)
 		}
 		salt, _, ok := connection.SessionState()
@@ -151,7 +151,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		defer cancel()
 		server, connection, _ := startFakeClient(t, nil)
 		server.DupOnce.Store(true)
-		if _, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := connection.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("call: %v", err)
 		}
 	})
@@ -172,7 +172,7 @@ func TestA3ServiceFrames(t *testing.T) {
 			}
 			return bootstrap.FakeDefaultResult(request.Name)
 		})
-		if _, err := connection.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := connection.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("call: %v", err)
 		}
 		if server.Acks.Load() < 1 {
@@ -186,7 +186,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		server, managed := startFakeManaged(t, nil, nil)
 		server.FloodOnce.Store(true)
 		start := time.Now()
-		if _, err := managed.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := managed.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("call: %v", err)
 		}
 		if elapsed := time.Since(start); elapsed < time.Second || elapsed > 5*time.Second {
@@ -198,11 +198,11 @@ func TestA3ServiceFrames(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		server, managed := startFakeManaged(t, nil, nil)
-		if _, err := managed.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := managed.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("first call: %v", err)
 		}
 		server.DropClients()
-		if _, err := managed.Call(ctx, tlgen.NewMethodHelpGetConfig_C4F9186B().Request()); err != nil {
+		if _, err := managed.Call(ctx, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}); err != nil {
 			t.Fatalf("second call: %v", err)
 		}
 	})
@@ -216,7 +216,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		}
 		var salt [8]byte
 		salt[0] = 5
-		migratePayload, err := tlgen.Schema().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
+		migratePayload, err := schema.Builtin().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
 			"error_code":    int32(303),
 			"error_message": "BOT_MIGRATE_2",
 		}})
@@ -263,12 +263,12 @@ func TestA3ServiceFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer managed.Close()
-		request := tlgen.MethodAuthImportBotAuthorization_67A3FF2C{
-			FFlags1:        0,
-			FApiId2:        7,
-			FApiHash3:      "api-hash",
-			FBotAuthToken4: "token",
-		}.Request()
+		request := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{
+			"flags":          int32(0),
+			"api_id":         int32(7),
+			"api_hash":       "api-hash",
+			"bot_auth_token": "token",
+		}}
 		if _, err := managed.Call(ctx, request); err != nil {
 			t.Fatalf("migrate call: %v", err)
 		}
@@ -282,7 +282,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		cancelled, cancelNow := context.WithCancel(context.Background())
 		cancelNow()
 		start := time.Now()
-		_, err := managed.Call(cancelled, tlgen.NewMethodHelpGetConfig_C4F9186B().Request())
+		_, err := managed.Call(cancelled, tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}})
 		if err == nil {
 			t.Fatal("cancelled call succeeded")
 		}

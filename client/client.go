@@ -14,9 +14,10 @@ import (
 	"sync/atomic"
 
 	"github.com/i-execute/GTG/internal/bootstrap"
-	"github.com/i-execute/GTG/internal/tlgen"
-	"github.com/i-execute/GTG/telegram/typed"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
+	"github.com/i-execute/GTG/views"
 )
 
 var ErrRPC = errors.New("gtg: RPC response rejected")
@@ -50,6 +51,9 @@ type Config struct {
 	DC            int
 	Proxy         *ProxyConfig
 	WS            *WSConfig
+	// Schema optionally configures automatic schema fetching/loading before
+	// initialization (ModePinned, ModeTrack, ModeOffline with fallback).
+	Schema *schema.ResolveOptions
 }
 
 type WSConfig struct {
@@ -74,8 +78,9 @@ type Client struct {
 	mu            sync.Mutex
 	session       *bootstrap.EncryptedSession
 	schema        atomic.Pointer[tl.Schema]
+	registry      atomic.Pointer[tlpack.Registry]
 	layer         atomic.Int32
-	typed         *typed.Registry
+	onUpdate      atomic.Pointer[func(*tlpack.Object)]
 	apiID         int
 	apiHash       []byte
 	deviceModel   string
@@ -111,15 +116,103 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	registry, err := typed.NewRegistry(typed.Limits{})
-	if err != nil {
-		_ = session.Close()
-		return nil, err
+	client := &Client{
+		session:       session,
+		apiID:         config.APIID,
+		apiHash:       append([]byte(nil), config.APIHash...),
+		deviceModel:   config.DeviceModel,
+		systemVersion: config.SystemVersion,
+		appVersion:    config.AppVersion,
+		language:      config.Language,
 	}
-	client := &Client{session: session, typed: registry, apiID: config.APIID, apiHash: append([]byte(nil), config.APIHash...), deviceModel: config.DeviceModel, systemVersion: config.SystemVersion, appVersion: config.AppVersion, language: config.Language}
-	client.schema.Store(tlgen.Schema())
-	client.layer.Store(int32(tlgen.Layer))
+	client.schema.Store(schema.Builtin())
+	client.registry.Store(schema.BuiltinRegistry())
+	client.layer.Store(int32(schema.BuiltinLayer()))
+	if config.Schema != nil {
+		if _, err := client.SyncSchema(ctx, *config.Schema); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
 	return client, nil
+}
+
+// OnUpdate registers a callback invoked whenever unsolicited update objects
+// arrive (either piggybacked in RPC containers or via PollPush). Passing nil
+// clears the handler.
+func (x *Client) OnUpdate(fn func(*tlpack.Object)) {
+	if x == nil {
+		return
+	}
+	if fn == nil {
+		x.onUpdate.Store(nil)
+		return
+	}
+	x.onUpdate.Store(&fn)
+}
+
+func (x *Client) emitPushMessages(messages [][]byte, reg *tlpack.Registry, excludeReqID uint64) {
+	cb := x.onUpdate.Load()
+	if cb == nil || *cb == nil {
+		return
+	}
+	rpcResult, hasRPC := reg.PlanByName("rpc_result")
+	for _, msg := range messages {
+		if len(msg) < 4 {
+			continue
+		}
+		cid := binaryLittle(msg[:4])
+		if hasRPC && cid == rpcResult.Constructor {
+			if excludeReqID != 0 && len(msg) >= 12 && binaryLittle64(msg[4:12]) == excludeReqID {
+				continue
+			}
+			continue
+		}
+		if isMTProtoServiceCID(cid) {
+			continue
+		}
+		obj, _, err := tlpack.DecodeWith(reg, msg, tlpack.DefaultLimits())
+		if err != nil || obj == nil {
+			continue
+		}
+		(*cb)(obj.Copy())
+	}
+}
+
+func isMTProtoServiceCID(cid uint32) bool {
+	switch cid {
+	case 0xedab447b, // bad_server_salt
+		0xa7eff811, // bad_msg_notification
+		0x9ec20908, // new_session_created
+		0x62d6b459, // msgs_ack
+		0xae500895, // future_salts
+		0x347773c5: // pong
+		return true
+	}
+	return false
+}
+
+// PollPush checks for server-pushed frames until ctx expires (or 250ms),
+// forwarding any decoded update objects to the registered OnUpdate handler.
+func (x *Client) PollPush(ctx context.Context) error {
+	if x == nil || ctx == nil {
+		return ErrRPC
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.session == nil {
+		return ErrRPC
+	}
+	messages, err := x.session.ReadPush(ctx)
+	if err != nil {
+		return err
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	defer clearMessages(messages)
+	x.emitPushMessages(messages, x.registryNow(), 0)
+	return nil
 }
 
 func (x *Client) Close() error {
@@ -199,20 +292,20 @@ func (x *Client) initialize(ctx context.Context) error {
 	if language == "" {
 		language = "en"
 	}
-	query := tlgen.NewMethodHelpGetConfig_C4F9186B().Request()
-	connection := tlgen.MethodInitConnection_C1CD5EA9{
-		FFlags1:          0,
-		FApiId2:          int32(x.apiID),
-		FDeviceModel3:    device,
-		FSystemVersion4:  system,
-		FAppVersion5:     version,
-		FSystemLangCode6: language,
-		FLangPack7:       "",
-		FLangCode8:       language,
-		FQuery11:         query,
-	}.Request()
-	wrapped := tlgen.MethodInvokeWithLayer_DA9B0D0D{FLayer1: int32(x.ActiveLayer()), FQuery2: connection}.Request()
-	_, err := x.callRaw(ctx, wrapped)
+	reg := x.registryNow()
+	query, err := views.HelpGetConfig(reg)
+	if err != nil {
+		return err
+	}
+	connection, err := views.InitConnection(reg, int32(x.apiID), device, system, version, language, query)
+	if err != nil {
+		return err
+	}
+	wrapped, err := views.InvokeWithLayer(reg, int32(x.ActiveLayer()), connection)
+	if err != nil {
+		return err
+	}
+	_, err = x.callObjectLocked(ctx, reg, wrapped)
 	if err == nil {
 		x.initialized = true
 	}
@@ -236,23 +329,127 @@ func (x *Client) AuthorizeBot(ctx context.Context, token []byte) (tl.Dynamic, er
 	if x.apiID <= 0 || x.apiID > math.MaxInt32 {
 		return tl.Dynamic{}, ErrRPC
 	}
-	request := tlgen.MethodAuthImportBotAuthorization_67A3FF2C{
-		FFlags1:        0,
-		FApiId2:        int32(x.apiID),
-		FApiHash3:      string(x.apiHash),
-		FBotAuthToken4: string(token),
-	}.Request()
-	result, err := x.callRaw(ctx, request)
-	if err == nil {
-		clear(x.apiHash)
-		x.apiHash = nil
+	reg := x.registryNow()
+	req, err := views.AuthImportBotAuthorization(reg, int32(x.apiID), string(x.apiHash), string(token))
+	if err != nil {
+		return tl.Dynamic{}, err
 	}
-	return result, err
+	res, err := x.callObjectLocked(ctx, reg, req)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	clear(x.apiHash)
+	x.apiHash = nil
+	return res.Dynamic(), nil
 }
 
 func (x *Client) GetMe(ctx context.Context) (tl.Dynamic, error) {
-	self := tlgen.NewConstructorInputUserSelf_F7C1B13F().Dynamic()
-	return x.Call(ctx, tlgen.MethodUsersGetFullUser_B60F5918{FId1: self}.Request())
+	reg := x.registryNow()
+	self, err := views.InputUserSelf(reg)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	req, err := views.UsersGetFullUser(reg, self)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	return res.Dynamic(), nil
+}
+
+// GetMeUser fetches the current account via users.getUsers(inputUserSelf)
+// and returns it as a typed views.User.
+func (x *Client) GetMeUser(ctx context.Context) (views.User, error) {
+	reg := x.registryNow()
+	self, err := views.InputUserSelf(reg)
+	if err != nil {
+		return views.User{}, err
+	}
+	req, err := views.UsersGetUsers(reg, self)
+	if err != nil {
+		return views.User{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.User{}, err
+	}
+	list := res.List()
+	if len(list) == 0 {
+		return views.User{}, ErrRPC
+	}
+	obj, ok := list[0].Object()
+	if !ok {
+		return views.User{}, ErrRPC
+	}
+	user, ok := views.UserOf(obj)
+	if !ok {
+		return views.User{}, ErrRPC
+	}
+	return user, nil
+}
+
+// GetConfig fetches help.getConfig and returns a typed views.Config.
+func (x *Client) GetConfig(ctx context.Context) (views.Config, error) {
+	reg := x.registryNow()
+	req, err := views.HelpGetConfig(reg)
+	if err != nil {
+		return views.Config{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.Config{}, err
+	}
+	cfg, ok := views.ConfigOf(res.Object())
+	if !ok {
+		return views.Config{}, ErrRPC
+	}
+	return cfg, nil
+}
+
+// ExportAuthorization exports authorization bytes for migrating/opening a lane
+// on targetDC.
+func (x *Client) ExportAuthorization(ctx context.Context, targetDC int) (views.ExportedAuthorization, error) {
+	if targetDC <= 0 {
+		return views.ExportedAuthorization{}, ErrParam
+	}
+	reg := x.registryNow()
+	req, err := views.AuthExportAuthorization(reg, int32(targetDC))
+	if err != nil {
+		return views.ExportedAuthorization{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.ExportedAuthorization{}, err
+	}
+	exp, ok := views.ExportedAuthorizationOf(res.Object())
+	if !ok {
+		return views.ExportedAuthorization{}, ErrRPC
+	}
+	return exp, nil
+}
+
+// ImportAuthorization imports exported authorization bytes on this connection.
+func (x *Client) ImportAuthorization(ctx context.Context, id int64, data []byte) (views.Authorization, error) {
+	if id == 0 || len(data) == 0 {
+		return views.Authorization{}, ErrParam
+	}
+	reg := x.registryNow()
+	req, err := views.AuthImportAuthorization(reg, id, data)
+	if err != nil {
+		return views.Authorization{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.Authorization{}, err
+	}
+	authz, ok := views.AuthorizationOf(res.Object())
+	if !ok {
+		return views.Authorization{}, ErrRPC
+	}
+	return authz, nil
 }
 
 func (x *Client) callRaw(ctx context.Context, request tl.Dynamic) (tl.Dynamic, error) {
@@ -265,6 +462,7 @@ func (x *Client) callRaw(ctx context.Context, request tl.Dynamic) (tl.Dynamic, e
 		return tl.Dynamic{}, err
 	}
 	defer clearMessages(messages)
+	x.emitPushMessages(messages, x.registryNow(), requestID)
 	expect := ""
 	if declaration, ok := x.schemaNow().Declaration(request.Name); ok {
 		expect = declaration.Result

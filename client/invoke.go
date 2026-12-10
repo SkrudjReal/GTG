@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -118,7 +118,7 @@ func tlgenSchemaFor(x *Managed) *tl.Schema {
 	if x.schema != nil {
 		return x.schema
 	}
-	return tlgen.Schema()
+	return schema.Builtin()
 }
 
 func prepareParams(schema *tl.Schema, declaration tl.Declaration, params Params) (map[string]any, error) {

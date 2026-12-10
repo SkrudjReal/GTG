@@ -6,7 +6,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -53,21 +53,21 @@ func (x *EncryptedSession) GetFutureSalts(ctx context.Context, count int32) (uin
 	if count < 1 || count > 64 {
 		return 0, nil, ErrEncrypted
 	}
-	return x.exchangeDynamic(ctx, tlgen.MethodGetFutureSalts_B921BD04{FNum1: count}.Request())
+	return x.exchangeDynamic(ctx, tl.Dynamic{Name: "get_future_salts", Fields: map[string]any{"num": count}})
 }
 
 func (x *EncryptedSession) RPCDropAnswer(ctx context.Context, requestID uint64) (uint64, [][]byte, error) {
 	if requestID == 0 {
 		return 0, nil, ErrEncrypted
 	}
-	return x.exchangeDynamic(ctx, tlgen.MethodRpcDropAnswer_58E4A740{FReqMsgId1: int64(requestID)}.Request())
+	return x.exchangeDynamic(ctx, tl.Dynamic{Name: "rpc_drop_answer", Fields: map[string]any{"req_msg_id": int64(requestID)}})
 }
 
 func (x *EncryptedSession) DestroySession(ctx context.Context, sessionID uint64) (uint64, [][]byte, error) {
 	if sessionID == 0 {
 		return 0, nil, ErrEncrypted
 	}
-	return x.exchangeDynamic(ctx, tlgen.MethodDestroySession_E7512126{FSessionId1: int64(sessionID)}.Request())
+	return x.exchangeDynamic(ctx, tl.Dynamic{Name: "destroy_session", Fields: map[string]any{"session_id": int64(sessionID)}})
 }
 
 func (x *EncryptedSession) DestroyAuthKey(ctx context.Context, confirmation DestroyAuthKeyConfirmation) (uint64, [][]byte, error) {
@@ -105,14 +105,17 @@ func (x *EncryptedSession) PingDelayDisconnect(ctx context.Context, pingID uint6
 	if pingID == 0 || disconnect < time.Second || disconnect > 24*time.Hour {
 		return 0, nil, ErrEncrypted
 	}
-	return x.exchangeDynamic(ctx, tlgen.MethodPingDelayDisconnect_F3427B8C{FPingId1: int64(pingID), FDisconnectDelay2: int32(disconnect / time.Second)}.Request())
+	return x.exchangeDynamic(ctx, tl.Dynamic{Name: "ping_delay_disconnect", Fields: map[string]any{
+		"ping_id":          int64(pingID),
+		"disconnect_delay": int32(disconnect / time.Second),
+	}})
 }
 
 func (x *EncryptedSession) exchangeDynamic(ctx context.Context, request tl.Dynamic) (uint64, [][]byte, error) {
 	if x == nil {
 		return 0, nil, ErrEncrypted
 	}
-	body, err := tlgen.Schema().Encode(request)
+	body, err := schema.Builtin().Encode(request)
 	if err != nil {
 		return 0, nil, ErrEncrypted
 	}
@@ -122,7 +125,7 @@ func (x *EncryptedSession) exchangeDynamic(ctx context.Context, request tl.Dynam
 func (x *EncryptedSession) acceptService(messages [][]byte) (bool, uint64) {
 	resend := false
 	var rejected uint64
-	schema := tlgen.Schema()
+	active := schema.Builtin()
 	for _, message := range messages {
 		if len(message) < 4 {
 			continue
@@ -149,7 +152,7 @@ func (x *EncryptedSession) acceptService(messages [][]byte) (bool, uint64) {
 		if constructor != 0xae500895 {
 			continue
 		}
-		value, unknown, err := schema.Decode(message)
+		value, unknown, err := active.Decode(message)
 		if err != nil || unknown != nil || value.Name != "future_salts" {
 			continue
 		}

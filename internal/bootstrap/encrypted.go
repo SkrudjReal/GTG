@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/i-execute/GTG/internal/tlgen"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -277,11 +277,50 @@ func (x *EncryptedSession) readWithID() ([]byte, uint64, error) {
 }
 
 func (x *EncryptedSession) ack(messageID uint64) {
-	body, err := tlgen.Schema().Encode(tl.Dynamic{Name: "msgs_ack", Fields: map[string]any{"msg_ids": []any{int64(messageID)}}})
+	body, err := schema.Builtin().Encode(tl.Dynamic{Name: "msgs_ack", Fields: map[string]any{"msg_ids": []any{int64(messageID)}}})
 	if err != nil {
 		return
 	}
 	_, _ = x.write(body, false)
+}
+
+// ReadPush waits up to ctx's deadline (or 250ms if none) for a server-pushed
+// encrypted packet, processes MTProto service frames, acknowledges it, and
+// returns the unpacked inner message payloads. Returns nil, nil on timeout.
+func (x *EncryptedSession) ReadPush(ctx context.Context) ([][]byte, error) {
+	if x == nil {
+		return nil, ErrEncrypted
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.connection == nil || x.box == nil {
+		return nil, ErrEncrypted
+	}
+	deadline := time.Now().Add(250 * time.Millisecond)
+	if value, ok := ctx.Deadline(); ok && value.Before(deadline) {
+		deadline = value
+	}
+	if err := x.connection.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	response, messageID, err := x.readWithID()
+	if err != nil {
+		if netErr, ok := err.(interface{ Timeout() bool }); ok && netErr.Timeout() {
+			return nil, nil
+		}
+		return nil, err
+	}
+	messages := unpackMessages(response)
+	clear(response)
+	if len(messages) == 0 {
+		return nil, nil
+	}
+	x.acceptService(messages)
+	x.ack(messageID)
+	return messages, nil
 }
 
 func unpackMessages(body []byte) [][]byte {
