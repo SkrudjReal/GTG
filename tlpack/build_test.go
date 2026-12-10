@@ -2,6 +2,9 @@ package tlpack
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
+	"math"
 	"testing"
 
 	"github.com/i-execute/GTG/tl"
@@ -172,5 +175,106 @@ func TestDecodeResultRPCErrorOnVectorMethod(t *testing.T) {
 	text, _ := msg.String()
 	if text != "AUTH_KEY_UNREGISTERED" {
 		t.Fatalf("error_message = %q", text)
+	}
+}
+
+func TestBuildAnyInt64PrecisionAndSafety(t *testing.T) {
+	reg, err := Compile(buildMiniDecls())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exact int64 > 2^53 must be preserved.
+	const want int64 = 9007199254740993
+	obj, err := reg.BuildAny("peerUser", map[string]any{"user_id": want})
+	if err != nil {
+		t.Fatalf("int64: %v", err)
+	}
+	v, _ := obj.Field("user_id")
+	if got, _ := v.Int64(); got != want {
+		t.Fatalf("int64 got=%d want=%d", got, want)
+	}
+	// Exact decimal string must be accepted.
+	obj, err = reg.BuildAny("peerUser", map[string]any{"user_id": "9007199254740993"})
+	if err != nil {
+		t.Fatalf("decimal string: %v", err)
+	}
+	v, _ = obj.Field("user_id")
+	if got, _ := v.Int64(); got != want {
+		t.Fatalf("decimal string got=%d want=%d", got, want)
+	}
+	// Negative decimal string and json.Number must be accepted.
+	obj, err = reg.BuildAny("peerUser", map[string]any{"user_id": json.Number("-9223372036854775808")})
+	if err != nil {
+		t.Fatalf("json.Number MinInt64: %v", err)
+	}
+	v, _ = obj.Field("user_id")
+	if got, _ := v.Int64(); got != math.MinInt64 {
+		t.Fatalf("json.Number got=%d want=%d", got, int64(math.MinInt64))
+	}
+	// Safe float64 within 2^53-1 is allowed.
+	obj, err = reg.BuildAny("peerUser", map[string]any{"user_id": float64(9007199254740991)})
+	if err != nil {
+		t.Fatalf("safe float64: %v", err)
+	}
+	v, _ = obj.Field("user_id")
+	if got, _ := v.Int64(); got != 9007199254740991 {
+		t.Fatalf("safe float64 got=%d", got)
+	}
+	// Unsafe float64 values (loss of precision or 2^63 wrap) MUST be rejected.
+	for _, bad := range []any{
+		float64(9007199254740992),
+		float64(9007199254740993),
+		float64(1 << 63),
+		-float64(1 << 63),
+		math.NaN(),
+		math.Inf(1),
+		12.5,
+		" 123 ",
+		"0x10",
+		"9223372036854775808",
+	} {
+		if _, err := reg.BuildAny("peerUser", map[string]any{"user_id": bad}); err == nil {
+			t.Fatalf("unsafe value %#v (%T) was accepted for int64", bad, bad)
+		}
+	}
+}
+
+func TestBuildAnyRejectsCyclesAndWrongUnion(t *testing.T) {
+	reg := compileText(t, `
+node#aabbcc20 flags:# child:flags.0?Node = Node;
+peer#aabbcc23 = InputPeer;
+user#aabbcc24 = InputUser;
+---functions---
+wrap#aabbcc26 {X:Type} query:!X = X;
+send#aabbcc25 peer:InputPeer = Bool;
+`)
+	// Cyclic map graph.
+	cyclic := map[string]any{"_": "node"}
+	cyclic["child"] = cyclic
+	if _, err := reg.BuildAny("node", cyclic); !errors.Is(err, ErrLimit) {
+		t.Fatalf("cyclic map accepted: %v", err)
+	}
+	// Cyclic *Object passed to BuildAny.
+	nodePlan, _ := reg.PlanByName("node")
+	cObj := NewObject(nodePlan)
+	cObj.Set("child", VObject(cObj))
+	if _, err := reg.BuildAny("node", map[string]any{"child": cObj}); !errors.Is(err, ErrLimit) {
+		t.Fatalf("cyclic *Object accepted: %v", err)
+	}
+	// Wrong union type in Build and BuildAny.
+	userPlan, _ := reg.PlanByName("user")
+	userObj := NewObject(userPlan)
+	if _, err := reg.Build("send", map[string]Value{"peer": VObject(userObj)}); err == nil {
+		t.Fatal("Build accepted InputUser for InputPeer")
+	}
+	if _, err := reg.BuildAny("send", map[string]any{"peer": userObj}); err == nil {
+		t.Fatal("BuildAny accepted InputUser for InputPeer")
+	}
+	// Generic !X must require a function, not a constructor.
+	if _, err := reg.BuildAny("wrap", map[string]any{"query": map[string]any{"_": "peer"}}); err == nil {
+		t.Fatal("BuildAny accepted non-function for !X query")
+	}
+	if _, err := reg.BuildAny("wrap", map[string]any{"query": map[string]any{"_": "send", "peer": map[string]any{"_": "peer"}}}); err != nil {
+		t.Fatalf("BuildAny rejected valid generic !X function: %v", err)
 	}
 }

@@ -109,6 +109,16 @@ func NewDesktop(options DesktopOptions) (*DesktopStore, error) {
 }
 
 func (x *DesktopStore) Fetch(ctx context.Context) (DesktopBundle, error) {
+	return x.fetch(ctx, true)
+}
+
+// FetchCandidate fetches without replacing the on-disk cache. Validate and
+// compile the candidate before committing it with Restore.
+func (x *DesktopStore) FetchCandidate(ctx context.Context) (DesktopBundle, error) {
+	return x.fetch(ctx, false)
+}
+
+func (x *DesktopStore) fetch(ctx context.Context, persist bool) (DesktopBundle, error) {
 	cached, cachedErr := x.Load()
 	names := []string{"api.tl", "mtproto.tl"}
 	bodies := make(map[string][]byte, len(names))
@@ -141,8 +151,10 @@ func (x *DesktopStore) Fetch(ctx context.Context) (DesktopBundle, error) {
 		FetchedAt: x.now().UTC(),
 		Files:     metas,
 	}
-	if err := x.persist(bodies, meta); err != nil {
-		return DesktopBundle{}, fmt.Errorf("%w: %v", ErrDesktop, err)
+	if persist {
+		if err := x.persist(bodies, meta); err != nil {
+			return DesktopBundle{}, fmt.Errorf("%w: %v", ErrDesktop, err)
+		}
 	}
 	return DesktopBundle{API: bodies["api.tl"], MTProto: bodies["mtproto.tl"], Meta: meta}, nil
 }

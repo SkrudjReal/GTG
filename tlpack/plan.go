@@ -1,6 +1,7 @@
 package tlpack
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/i-execute/GTG/tl"
@@ -55,7 +56,13 @@ func (p *Plan) FieldIndex(name string) (int, bool) {
 func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
 	flagOrds := make(map[string]int, 2)
 	for _, field := range fields {
+		if _, duplicate := plan.names[field.Name]; duplicate || field.Name == "" || field.Flag < -1 || field.Flag > 31 {
+			return ErrSchema
+		}
 		if field.Type == "#" {
+			if field.Flag != -1 {
+				return ErrSchema
+			}
 			ord := len(plan.ops)
 			plan.ops = append(plan.ops, op{kind: opFlags, name: field.Name, slot: -1})
 			plan.names[field.Name] = ord
@@ -76,12 +83,19 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
 			}
 			slot, ok := flagOrds[prefix[:dot]]
 			if !ok {
-				continue
+				return ErrSchema
+			}
+			bit, err := strconv.Atoi(prefix[dot+1:])
+			if err != nil || bit != field.Flag {
+				return ErrSchema
 			}
 			next.slot = slot
 			next.bit = uint8(field.Flag)
 			typeExpr = typeExpr[offset+1:]
 		} else {
+			if strings.ContainsRune(typeExpr, '?') {
+				return ErrSchema
+			}
 			next.slot = -1
 		}
 		built, err := parseTypeOp(reg, typeExpr)

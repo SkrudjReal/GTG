@@ -160,5 +160,11 @@ func dynamicFieldToValue(reg *Registry, item *op, raw any, depth int) (Value, er
 		}
 		return VList(out), nil
 	}
-	return reg.coerceOp(item, raw, depth)
+	b := anyBuilder{
+		reg:      reg,
+		limits:   DefaultLimits(),
+		seenMaps: make(map[uintptr]struct{}),
+		seenObjs: make(map[*Object]struct{}),
+	}
+	return b.coerceOp(item, raw, depth)
 }

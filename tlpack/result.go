@@ -1,28 +1,26 @@
 package tlpack
 
-import (
-	"encoding/binary"
-	"strings"
-)
+import "encoding/binary"
 
 func DecodeResult(reg *Registry, data []byte, limits Limits, resultExpr string) (Value, *Unknown, error) {
 	if reg == nil {
 		return Value{}, nil, ErrRegistry
 	}
-	if len(data) >= 4 {
-		if errPlan, ok := reg.PlanByName("rpc_error"); ok && binary.LittleEndian.Uint32(data[:4]) == errPlan.Constructor {
-			obj, unknown, err := DecodeWith(reg, data, limits)
-			if err != nil {
-				return Value{}, nil, err
+	resultOp, err := parseTypeOp(reg, resultExpr)
+	if err != nil {
+		return Value{}, nil, err
+	}
+	// RPC errors replace any declared vector/object result. Only match when the
+	// payload is at least 12 bytes so a 4-byte scalar int equal to rpc_error's
+	// constructor ID is still decoded as an int.
+	if resultOp.kind != opBoxed && len(data) >= 12 {
+		if rpcErrPlan, ok := reg.PlanByName("rpc_error"); ok && binary.LittleEndian.Uint32(data[:4]) == rpcErrPlan.Constructor {
+			if obj, unknown, decErr := DecodeWith(reg, data, limits); decErr == nil && unknown == nil {
+				return VObject(obj), nil, nil
 			}
-			if unknown != nil {
-				return Value{}, unknown, nil
-			}
-			return VObject(obj), nil, nil
 		}
 	}
-	boxed, item, ok := vectorResult(resultExpr)
-	if !ok {
+	if resultOp.kind == opBoxed {
 		obj, unknown, err := DecodeWith(reg, data, limits)
 		if err != nil {
 			return Value{}, nil, err
@@ -37,20 +35,7 @@ func DecodeResult(reg *Registry, data []byte, limits Limits, resultExpr string) 
 		return Value{}, nil, ErrLimit
 	}
 	in := decoder{data: data, limits: limits, reg: reg, arena: &Arena{}, root: data}
-	if boxed {
-		constructor, err := in.readU32()
-		if err != nil {
-			return Value{}, nil, err
-		}
-		if constructor != vectorID {
-			return Value{}, nil, ErrCodec
-		}
-	}
-	itemOp, err := parseTypeOp(reg, item)
-	if err != nil {
-		return Value{}, nil, err
-	}
-	value, err := in.decodeList(&itemOp)
+	value, err := in.decodeValue(&resultOp)
 	if err != nil {
 		return Value{}, nil, err
 	}
@@ -58,14 +43,4 @@ func DecodeResult(reg *Registry, data []byte, limits Limits, resultExpr string) 
 		return Value{}, nil, ErrCodec
 	}
 	return value, nil, nil
-}
-
-func vectorResult(resultExpr string) (bool, string, bool) {
-	if strings.HasPrefix(resultExpr, "Vector<") && strings.HasSuffix(resultExpr, ">") {
-		return true, resultExpr[7 : len(resultExpr)-1], true
-	}
-	if strings.HasPrefix(resultExpr, "vector<") && strings.HasSuffix(resultExpr, ">") {
-		return false, resultExpr[7 : len(resultExpr)-1], true
-	}
-	return false, "", false
 }

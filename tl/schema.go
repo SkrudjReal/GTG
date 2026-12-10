@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -144,6 +145,7 @@ func validDeclaration(value Declaration) bool {
 	if value.Name == "" || value.Result == "" || strings.ContainsAny(value.Name, " \t\r\n") || strings.ContainsAny(value.Result, "\r\n") {
 		return false
 	}
+	seen := make(map[string]string, len(value.Fields))
 	for _, field := range value.Fields {
 		if field.Name == "" || field.Type == "" || strings.ContainsAny(field.Name, " \t\r\n") || strings.ContainsAny(field.Type, "\r\n") || field.Flag < -1 || field.Flag > 31 {
 			return false
@@ -151,6 +153,27 @@ func validDeclaration(value Declaration) bool {
 		if field.Type == "#" && field.Flag != -1 {
 			return false
 		}
+		if _, duplicate := seen[field.Name]; duplicate {
+			return false
+		}
+		question := strings.IndexByte(field.Type, '?')
+		if field.Flag >= 0 {
+			if question <= 0 {
+				return false
+			}
+			prefix := field.Type[:question]
+			dot := strings.LastIndexByte(prefix, '.')
+			if dot <= 0 || seen[prefix[:dot]] != "#" || field.Type[question+1:] == "" {
+				return false
+			}
+			bit, err := strconv.Atoi(prefix[dot+1:])
+			if err != nil || bit != field.Flag {
+				return false
+			}
+		} else if question >= 0 {
+			return false
+		}
+		seen[field.Name] = field.Type
 	}
 	return true
 }

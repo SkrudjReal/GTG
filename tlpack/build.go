@@ -1,14 +1,24 @@
 package tlpack
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
+// maxSafeFloatInt is 2^53 - 1 (9007199254740991). Any IEEE-754 float64 with
+// |v| > maxSafeFloatInt cannot uniquely represent consecutive int64 values
+// (e.g. 9007199254740993 rounds silently to 9007199254740992, and 2^63 wraps
+// to math.MinInt64 on int64 conversion), so BuildAny rejects such floats.
+const maxSafeFloatInt = float64((1 << 53) - 1)
+
 // Build constructs an Object for the named constructor or method in reg,
-// validating that every supplied field exists and every required field is set.
+// validating that every supplied field exists, matches its expected TL kind
+// and union result type, satisfies shared-flag-bit groups, and sets every
+// required field.
 func (r *Registry) Build(name string, fields map[string]Value) (*Object, error) {
 	if r == nil {
 		return nil, ErrRegistry
@@ -44,15 +54,117 @@ func (r *Registry) Build(name string, fields map[string]Value) (*Object, error) 
 				continue
 			}
 		}
+		if err := validateOpValue(next, value); err != nil {
+			return nil, fmt.Errorf("%w: %s.%s: %v", ErrCodec, name, next.name, err)
+		}
 		obj.values[ord] = value
+	}
+	if err := validateFlagGroups(obj); err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrCodec, name, err)
 	}
 	return obj, nil
 }
 
-// BuildAny constructs an Object from native Go values (int, int32, int64,
-// float64, string, []byte, bool, *Object, Value, slices, or map[string]any
-// with a "_" constructor name). Fields are coerced and validated against the
-// compiled plan for name.
+func validateFlagGroups(obj *Object) error {
+	for _, members := range obj.plan.groups {
+		anySet := false
+		allSet := true
+		for _, ord := range members {
+			if obj.values[ord].kind != KindInvalid {
+				anySet = true
+			} else {
+				allSet = false
+			}
+		}
+		if anySet && !allSet {
+			return fmt.Errorf("incomplete shared flag group")
+		}
+	}
+	return nil
+}
+
+func validateOpValue(item *op, value Value) error {
+	switch item.kind {
+	case opTrue:
+		if value.kind != KindTrue {
+			return fmt.Errorf("want true")
+		}
+	case opInt32:
+		if value.kind != KindInt32 {
+			return fmt.Errorf("want int32")
+		}
+	case opInt64:
+		if value.kind != KindInt64 {
+			return fmt.Errorf("want int64")
+		}
+	case opDouble:
+		if value.kind != KindDouble {
+			return fmt.Errorf("want double")
+		}
+	case opString:
+		if value.kind != KindString {
+			return fmt.Errorf("want string")
+		}
+		if len(value.b) > 0xffffff {
+			return ErrLimit
+		}
+	case opBytes:
+		if value.kind != KindBytes {
+			return fmt.Errorf("want bytes")
+		}
+		if len(value.b) > 0xffffff {
+			return ErrLimit
+		}
+	case opInt128:
+		if value.kind != KindInt128 || len(value.b) != 16 {
+			return fmt.Errorf("want int128")
+		}
+	case opInt256:
+		if value.kind != KindInt256 || len(value.b) != 32 {
+			return fmt.Errorf("want int256")
+		}
+	case opBoxed:
+		if value.kind == KindUnknown {
+			return nil
+		}
+		if value.kind != KindObject || value.obj == nil || value.obj.plan == nil {
+			return fmt.Errorf("want %s object", item.typeExpr)
+		}
+		if strings.HasPrefix(item.typeExpr, "!") {
+			if !value.obj.plan.Function {
+				return fmt.Errorf("%q is not a function for generic %s", value.obj.plan.Name, item.typeExpr)
+			}
+		} else if item.typeExpr != "Object" && item.typeExpr != "X" {
+			if value.obj.plan.Function || value.obj.plan.Result != item.typeExpr {
+				return fmt.Errorf("object %q produces %s, want %s", value.obj.plan.Name, value.obj.plan.Result, item.typeExpr)
+			}
+		}
+	case opBare:
+		if value.kind != KindObject || value.obj == nil || value.obj.plan == nil || value.obj.plan.index != item.planIdx {
+			return fmt.Errorf("want bare %s object", item.typeExpr)
+		}
+	case opVector, opBareVector:
+		if value.kind != KindList {
+			return fmt.Errorf("want list")
+		}
+		if len(value.list) > DefaultLimits().MaxVector {
+			return ErrLimit
+		}
+		for i := range value.list {
+			if err := validateOpValue(item.item, value.list[i]); err != nil {
+				return fmt.Errorf("item %d: %w", i, err)
+			}
+		}
+	}
+	return nil
+}
+
+// BuildAny constructs an Object from native Go / JSON values (int, int32,
+// int64, decimal string or json.Number for exact 64-bit IDs, safe float64,
+// string, []byte, bool, *Object, Value, slices, or map[string]any with a "_"
+// constructor name). Unsafe float64 values outside IEEE-754 exact integer
+// precision, cyclic graphs, mismatched union types, and oversized structures
+// are rejected.
 func (r *Registry) BuildAny(name string, params map[string]any) (*Object, error) {
 	if r == nil {
 		return nil, ErrRegistry
@@ -61,14 +173,103 @@ func (r *Registry) BuildAny(name string, params map[string]any) (*Object, error)
 	if !ok {
 		return nil, fmt.Errorf("%w: unknown %q", ErrCodec, name)
 	}
-	return r.buildPlanAny(plan, params, 0)
+	b := anyBuilder{
+		reg:      r,
+		limits:   DefaultLimits(),
+		seenMaps: make(map[uintptr]struct{}),
+		seenObjs: make(map[*Object]struct{}),
+	}
+	return b.buildPlan(plan, params, 0)
 }
 
-func (r *Registry) buildPlanAny(plan *Plan, params map[string]any, depth int) (*Object, error) {
-	if depth > 32 {
+type anyBuilder struct {
+	reg      *Registry
+	limits   Limits
+	nodes    int
+	seenMaps map[uintptr]struct{}
+	seenObjs map[*Object]struct{}
+}
+
+func (b *anyBuilder) stepNode() error {
+	b.nodes++
+	if b.nodes > b.limits.MaxVector*4 {
+		return ErrLimit
+	}
+	return nil
+}
+
+func (b *anyBuilder) enterMap(m map[string]any) (func(), error) {
+	if m == nil {
+		return func() {}, nil
+	}
+	ptr := reflect.ValueOf(m).Pointer()
+	if ptr == 0 {
+		return func() {}, nil
+	}
+	if _, active := b.seenMaps[ptr]; active {
 		return nil, ErrLimit
 	}
+	b.seenMaps[ptr] = struct{}{}
+	return func() { delete(b.seenMaps, ptr) }, nil
+}
+
+func (b *anyBuilder) checkObjectCycle(obj *Object, depth int) error {
+	if obj == nil {
+		return nil
+	}
+	if depth >= b.limits.MaxDepth {
+		return ErrLimit
+	}
+	if _, active := b.seenObjs[obj]; active {
+		return ErrLimit
+	}
+	b.seenObjs[obj] = struct{}{}
+	defer delete(b.seenObjs, obj)
+	for i := range obj.values {
+		if err := b.checkValueCycle(obj.values[i], depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *anyBuilder) checkValueCycle(v Value, depth int) error {
+	if depth >= b.limits.MaxDepth {
+		return ErrLimit
+	}
+	switch v.kind {
+	case KindObject:
+		return b.checkObjectCycle(v.obj, depth)
+	case KindList:
+		if len(v.list) > b.limits.MaxVector {
+			return ErrLimit
+		}
+		for i := range v.list {
+			if err := b.checkValueCycle(v.list[i], depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (b *anyBuilder) buildPlan(plan *Plan, params map[string]any, depth int) (*Object, error) {
+	if depth >= b.limits.MaxDepth {
+		return nil, ErrLimit
+	}
+	if err := b.stepNode(); err != nil {
+		return nil, err
+	}
+	leave, err := b.enterMap(params)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+
 	for key := range params {
+		if key == "_" {
+			continue
+		}
 		if _, ok := plan.names[key]; !ok {
 			return nil, fmt.Errorf("%w: %s: unknown field %q", ErrCodec, plan.Name, key)
 		}
@@ -105,20 +306,29 @@ func (r *Registry) buildPlanAny(plan *Plan, params map[string]any, depth int) (*
 				return nil, fmt.Errorf("%w: %s.%s: want bool, got %T", ErrCodec, plan.Name, next.name, raw)
 			}
 		}
-		value, err := r.coerceOp(next, raw, depth+1)
+		value, err := b.coerceOp(next, raw, depth+1)
 		if err != nil {
-			return nil, fmt.Errorf("%w: %s.%s: %v", ErrCodec, plan.Name, next.name, err)
+			return nil, fmt.Errorf("%w: %s.%s: %w", ErrCodec, plan.Name, next.name, err)
 		}
 		obj.values[ord] = value
+	}
+	if err := validateFlagGroups(obj); err != nil {
+		return nil, fmt.Errorf("%w: %s: %v", ErrCodec, plan.Name, err)
 	}
 	return obj, nil
 }
 
-func (r *Registry) coerceOp(item *op, raw any, depth int) (Value, error) {
-	if depth > 32 {
+func (b *anyBuilder) coerceOp(item *op, raw any, depth int) (Value, error) {
+	if depth >= b.limits.MaxDepth {
 		return Value{}, ErrLimit
 	}
 	if existing, ok := raw.(Value); ok {
+		if err := validateOpValue(item, existing); err != nil {
+			return Value{}, err
+		}
+		if err := b.checkValueCycle(existing, depth); err != nil {
+			return Value{}, err
+		}
 		return existing, nil
 	}
 	switch item.kind {
@@ -135,48 +345,49 @@ func (r *Registry) coerceOp(item *op, raw any, depth int) (Value, error) {
 		}
 		return VInt64(v), nil
 	case opDouble:
-		switch v := raw.(type) {
-		case float64:
-			return VFloat64(v), nil
-		case float32:
-			return VFloat64(float64(v)), nil
-		case int:
-			return VFloat64(float64(v)), nil
-		case int32:
-			return VFloat64(float64(v)), nil
-		case int64:
-			return VFloat64(float64(v)), nil
+		v, err := coerceFloat64(raw)
+		if err != nil {
+			return Value{}, err
 		}
-		return Value{}, fmt.Errorf("want double, got %T", raw)
+		return VFloat64(v), nil
 	case opString:
 		v, ok := raw.(string)
 		if !ok {
 			return Value{}, fmt.Errorf("want string, got %T", raw)
 		}
+		if len(v) > 0xffffff {
+			return Value{}, ErrLimit
+		}
 		return VString(v), nil
 	case opBytes:
 		switch v := raw.(type) {
 		case []byte:
+			if len(v) > 0xffffff {
+				return Value{}, ErrLimit
+			}
 			return VBytes(v), nil
 		case string:
+			if len(v) > 0xffffff {
+				return Value{}, ErrLimit
+			}
 			return VBytes([]byte(v)), nil
 		}
 		return Value{}, fmt.Errorf("want bytes, got %T", raw)
 	case opInt128:
-		b, err := coerceFixedBytes(raw, 16)
+		rawBytes, err := coerceFixedBytes(raw, 16)
 		if err != nil {
 			return Value{}, err
 		}
 		var out [16]byte
-		copy(out[:], b)
+		copy(out[:], rawBytes)
 		return VInt128(out), nil
 	case opInt256:
-		b, err := coerceFixedBytes(raw, 32)
+		rawBytes, err := coerceFixedBytes(raw, 32)
 		if err != nil {
 			return Value{}, err
 		}
 		var out [32]byte
-		copy(out[:], b)
+		copy(out[:], rawBytes)
 		return VInt256(out), nil
 	case opTrue:
 		v, ok := raw.(bool)
@@ -188,25 +399,26 @@ func (r *Registry) coerceOp(item *op, raw any, depth int) (Value, error) {
 		}
 		return Value{}, nil
 	case opBoxed:
-		return r.coerceBoxed(item.typeExpr, raw, depth)
+		return b.coerceBoxed(item.typeExpr, raw, depth)
 	case opBare:
-		target := r.plans[item.planIdx]
-		return r.coerceBare(target, raw, depth)
+		target := b.reg.plans[item.planIdx]
+		return b.coerceBare(target, raw, depth)
 	case opVector, opBareVector:
-		return r.coerceList(item.item, raw, depth)
+		return b.coerceList(item.item, raw, depth)
 	}
 	return Value{}, ErrCodec
 }
 
-func (r *Registry) coerceBoxed(typeExpr string, raw any, depth int) (Value, error) {
+func (b *anyBuilder) coerceBoxed(typeExpr string, raw any, depth int) (Value, error) {
+	isQuery := strings.HasPrefix(typeExpr, "!")
 	base := strings.TrimPrefix(typeExpr, "!")
-	if base == "Bool" {
+	if !isQuery && base == "Bool" {
 		if flag, ok := raw.(bool); ok {
 			name := "boolFalse"
 			if flag {
 				name = "boolTrue"
 			}
-			plan, ok := r.PlanByName(name)
+			plan, ok := b.reg.PlanByName(name)
 			if !ok {
 				return Value{}, fmt.Errorf("missing %s in registry", name)
 			}
@@ -218,8 +430,20 @@ func (r *Registry) coerceBoxed(typeExpr string, raw any, depth int) (Value, erro
 		if v == nil || v.plan == nil {
 			return Value{}, fmt.Errorf("nil object for %s", typeExpr)
 		}
-		if !genericExpr(typeExpr) && base != "X" && v.plan.Result != base {
-			return Value{}, fmt.Errorf("object %q has result %s, want %s", v.plan.Name, v.plan.Result, base)
+		if err := b.checkObjectCycle(v, depth); err != nil {
+			return Value{}, err
+		}
+		if isQuery {
+			if !v.plan.Function {
+				return Value{}, fmt.Errorf("%q is not a function for generic %s", v.plan.Name, typeExpr)
+			}
+		} else if base != "X" && base != "Object" {
+			if v.plan.Function {
+				return Value{}, fmt.Errorf("%q is a function, not %s", v.plan.Name, base)
+			}
+			if v.plan.Result != base {
+				return Value{}, fmt.Errorf("object %q has result %s, want %s", v.plan.Name, v.plan.Result, base)
+			}
 		}
 		return VObject(v), nil
 	case map[string]any:
@@ -227,11 +451,15 @@ func (r *Registry) coerceBoxed(typeExpr string, raw any, depth int) (Value, erro
 		if name == "" {
 			return Value{}, fmt.Errorf("want %s object with \"_\" constructor name", typeExpr)
 		}
-		plan, ok := r.PlanByName(name)
+		plan, ok := b.reg.PlanByName(name)
 		if !ok {
 			return Value{}, fmt.Errorf("unknown constructor %q", name)
 		}
-		if !genericExpr(typeExpr) && base != "X" {
+		if isQuery {
+			if !plan.Function {
+				return Value{}, fmt.Errorf("%q is not a function for generic %s", name, typeExpr)
+			}
+		} else if base != "X" && base != "Object" {
 			if plan.Function {
 				return Value{}, fmt.Errorf("%q is a function, not %s", name, base)
 			}
@@ -239,14 +467,7 @@ func (r *Registry) coerceBoxed(typeExpr string, raw any, depth int) (Value, erro
 				return Value{}, fmt.Errorf("constructor %q produces %s, want %s", name, plan.Result, base)
 			}
 		}
-		fields := make(map[string]any, len(v))
-		for k, val := range v {
-			if k == "_" {
-				continue
-			}
-			fields[k] = val
-		}
-		obj, err := r.buildPlanAny(plan, fields, depth)
+		obj, err := b.buildPlan(plan, v, depth)
 		if err != nil {
 			return Value{}, err
 		}
@@ -255,22 +476,18 @@ func (r *Registry) coerceBoxed(typeExpr string, raw any, depth int) (Value, erro
 	return Value{}, fmt.Errorf("want %s object, got %T", typeExpr, raw)
 }
 
-func (r *Registry) coerceBare(target *Plan, raw any, depth int) (Value, error) {
+func (b *anyBuilder) coerceBare(target *Plan, raw any, depth int) (Value, error) {
 	switch v := raw.(type) {
 	case *Object:
 		if v == nil || v.plan == nil || v.plan.index != target.index {
 			return Value{}, fmt.Errorf("want bare %s object", target.Name)
 		}
+		if err := b.checkObjectCycle(v, depth); err != nil {
+			return Value{}, err
+		}
 		return VObject(v), nil
 	case map[string]any:
-		fields := make(map[string]any, len(v))
-		for k, val := range v {
-			if k == "_" {
-				continue
-			}
-			fields[k] = val
-		}
-		obj, err := r.buildPlanAny(target, fields, depth)
+		obj, err := b.buildPlan(target, v, depth)
 		if err != nil {
 			return Value{}, err
 		}
@@ -279,27 +496,57 @@ func (r *Registry) coerceBare(target *Plan, raw any, depth int) (Value, error) {
 	return Value{}, fmt.Errorf("want bare %s, got %T", target.Name, raw)
 }
 
-func (r *Registry) coerceList(item *op, raw any, depth int) (Value, error) {
+func (b *anyBuilder) coerceList(item *op, raw any, depth int) (Value, error) {
 	if existing, ok := raw.([]Value); ok {
+		if len(existing) > b.limits.MaxVector {
+			return Value{}, ErrLimit
+		}
+		for i := range existing {
+			if err := validateOpValue(item, existing[i]); err != nil {
+				return Value{}, fmt.Errorf("item %d: %w", i, err)
+			}
+			if err := b.checkValueCycle(existing[i], depth+1); err != nil {
+				return Value{}, err
+			}
+		}
 		return VList(existing), nil
 	}
 	rv := reflect.ValueOf(raw)
 	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
 		return Value{}, fmt.Errorf("want slice, got %T", raw)
 	}
-	out := make([]Value, rv.Len())
-	for index := 0; index < rv.Len(); index++ {
-		coerced, err := r.coerceOp(item, rv.Index(index).Interface(), depth+1)
+	n := rv.Len()
+	if n > b.limits.MaxVector {
+		return Value{}, ErrLimit
+	}
+	out := make([]Value, n)
+	for index := 0; index < n; index++ {
+		coerced, err := b.coerceOp(item, rv.Index(index).Interface(), depth+1)
 		if err != nil {
-			return Value{}, fmt.Errorf("item %d: %v", index, err)
+			return Value{}, fmt.Errorf("item %d: %w", index, err)
 		}
 		out[index] = coerced
 	}
 	return VList(out), nil
 }
 
-func genericExpr(typeExpr string) bool {
-	return strings.HasPrefix(typeExpr, "!") || typeExpr == "X"
+func parseStrictDecimalInt64(s string) (int64, error) {
+	if len(s) == 0 || len(s) > 20 {
+		return 0, fmt.Errorf("invalid decimal int64 %q", s)
+	}
+	start := 0
+	if s[0] == '-' {
+		start = 1
+		if len(s) == 1 {
+			return 0, fmt.Errorf("invalid decimal int64 %q", s)
+		}
+	}
+	for i := start; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, fmt.Errorf("invalid decimal int64 %q", s)
+		}
+	}
+	return strconv.ParseInt(s, 10, 64)
 }
 
 func coerceInt32(raw any) (int32, error) {
@@ -318,9 +565,23 @@ func coerceInt32(raw any) (int32, error) {
 		if v <= math.MaxInt32 {
 			return int32(v), nil
 		}
-	case float64:
-		if v == math.Trunc(v) && v >= math.MinInt32 && v <= math.MaxInt32 {
+	case uint64:
+		if v <= math.MaxInt32 {
 			return int32(v), nil
+		}
+	case float64:
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v == math.Trunc(v) && v >= math.MinInt32 && v <= math.MaxInt32 {
+			return int32(v), nil
+		}
+	case json.Number:
+		n, err := parseStrictDecimalInt64(string(v))
+		if err == nil && n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), nil
+		}
+	case string:
+		n, err := parseStrictDecimalInt64(v)
+		if err == nil && n >= math.MinInt32 && n <= math.MaxInt32 {
+			return int32(n), nil
 		}
 	}
 	return 0, fmt.Errorf("want int32, got %T", raw)
@@ -341,11 +602,36 @@ func coerceInt64(raw any) (int64, error) {
 			return int64(v), nil
 		}
 	case float64:
-		if v == math.Trunc(v) && v >= math.MinInt64 && v <= math.MaxInt64 {
+		// Reject NaN/Inf, non-integers, and values outside exact IEEE-754 integer
+		// precision (|v| > 2^53-1) so 64-bit IDs cannot silently lose low bits or
+		// wrap around int64 overflow.
+		if !math.IsNaN(v) && !math.IsInf(v, 0) && v == math.Trunc(v) && math.Abs(v) <= maxSafeFloatInt {
 			return int64(v), nil
 		}
+	case json.Number:
+		return parseStrictDecimalInt64(string(v))
+	case string:
+		return parseStrictDecimalInt64(v)
 	}
-	return 0, fmt.Errorf("want int64, got %T", raw)
+	return 0, fmt.Errorf("want int64 (or decimal string), got %T", raw)
+}
+
+func coerceFloat64(raw any) (float64, error) {
+	switch v := raw.(type) {
+	case float64:
+		return v, nil
+	case float32:
+		return float64(v), nil
+	case int:
+		return float64(v), nil
+	case int32:
+		return float64(v), nil
+	case int64:
+		return float64(v), nil
+	case json.Number:
+		return v.Float64()
+	}
+	return 0, fmt.Errorf("want double, got %T", raw)
 }
 
 func coerceFixedBytes(raw any, size int) ([]byte, error) {
