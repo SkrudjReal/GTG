@@ -32,6 +32,13 @@ dist/
 .blarc
 .bla-manifest.json
 bla.config.json
+benchmarks/go/mockserver
+benchmarks/go/gtgbench
+benchmarks/rs/target/
+benchmarks/rs/Cargo.lock
+benchmarks/py/.venv/
+benchmarks/py/__pycache__/
+benchmarks/results.json
 
 # === Secrets, credentials, private env & keys ===
 .env
