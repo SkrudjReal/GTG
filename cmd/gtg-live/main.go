@@ -4987,13 +4987,16 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 		return errors.New("send: no message in response")
 	}
 	var check tl.Dynamic
+	messageRef := tl.Dynamic{Name: "inputMessageID", Fields: map[string]any{"id": int32(sent.ID)}}
 	if peer.Kind == "channel" {
-		check, err = managed.Call(ctx, tl.Dynamic{Name: "channels.getMessages", Fields: map[string]any{
-			"channel": tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}},
-			"id":      []any{int32(sent.ID)},
-		}})
+		fetch := tlgen.NewMethodChannelsGetMessages_AD8C9A23()
+		fetch.FChannel1 = tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}
+		fetch.FId2 = []any{messageRef}
+		check, err = managed.Call(ctx, fetch.Request())
 	} else {
-		check, err = managed.Call(ctx, runtime.GetMessagesRequest(sent.ID))
+		fetch := tlgen.NewMethodMessagesGetMessages_63C66506()
+		fetch.FId1 = []any{messageRef}
+		check, err = managed.Call(ctx, fetch.Request())
 	}
 	if err != nil {
 		return fmt.Errorf("confirm: %w", err)

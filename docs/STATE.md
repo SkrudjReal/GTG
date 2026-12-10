@@ -1126,6 +1126,13 @@ force-push, no tags by agent.
   found" both id forms; MTProto CHANNEL_INVALID; bots have no getDialogs).
   send-file itself implements confirm via getMessages + delete own message.
   Parked (docs/LIVE.md); needs bot added to chats. Continuing 4S.
+- 4T COMPLETE (2026-12-10): group/channel send-file PASS on both targets
+  (SENT + getMessages confirm + delete) with the right bot (@ArenaAI_agent_Bot;
+  the earlier blocker was a wrong-bot issue - documented in docs/LIVE.md).
+  getMessages vector is Vector<InputMessage> in layer 237. STAGE 4T DONE
+  (wiring + L14 live + measurement + send-file). Next: 4S obfuscation
+  smoke (garble crashed the sandbox once - use memory-safe settings),
+  SECURITY.md, CRYPTO-AGILITY.md hybrid migration path, then stages 5-7.
 - Stage 4T LIVE TURBO PASS (L14, 2026-12-10): file-DC dialer with
   auth.export/importAuthorization + importBotAuthorization bridge for the
   account home DC (bot lives on DC5; saveFilePart migrates there -

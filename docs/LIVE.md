@@ -76,19 +76,17 @@ importBotAuthorization bridge for the account home DC): upload 1 lane
 72.4 s vs 8 lanes 12.1 s (~6x), download 8 lanes 34.9 s, SHA-256 match,
 message deleted. Measurement recorded once for the report, as instructed.
 
-## 2026-12-10 — group/channel send-file: EXTERNAL BLOCKER
+## 2026-12-10 — group/channel send-file: PASS (bot resolved)
 
-`--send-file --chat-type group|channel --confirm-chat` was implemented with
-getMessages confirmation and own-message deletion, but the two mandated
-target chats (4304786869, 2051604740) are not reachable by the live bot:
-Bot API sendMessage answers "Bad Request: chat not found" for both id forms
-(raw and -100 prefix) and MTProto channels.getChannels answers CHANNEL_INVALID
-with the cached access hashes (a bot has no getDialogs to refresh them:
-BOT_METHOD_INVALID). Evidence: curl sendMessage http=400 chat not found;
-probe getChannels RPC 400 CHANNEL_INVALID. Creating new chats or bots is
-forbidden by the rules, so the sub-item is parked until the owner adds the
-live bot ("GTG Live Test Bot", id 9222141834) to both chats or names other
-targets. Commands to rerun then:
+The earlier "chat not found" blocker was a wrong-bot issue: the target chats
+belong to "Bot Agent" (@ArenaAI_agent_Bot, id 9029278199); the previous live
+bot was a different account. With a fresh token for the right bot and the
+vault rebuilt (L2 PASS, peers harvested), both targets pass end to end:
 
-    GTG_CHAT_ID=4304786869  gtg-live --live --send-file <file> --chat-type group --confirm-chat
-    GTG_CHAT_ID=2051604740  gtg-live --live --send-file <file> --chat-type channel --confirm-chat
+| run | result |
+|-----|--------|
+| --send-file 1 MiB --chat-type group (4304786869) | PASS: SENT message_id=307 confirmed via getMessages, DELETED |
+| --send-file 1 MiB --chat-type channel (2051604740) | PASS: SENT message_id=337 confirmed via getMessages, DELETED |
+
+Fixes along the way: channels/messages.getMessages take Vector<InputMessage>
+(inputMessageID#...), not Vector<int> (layer 237).
