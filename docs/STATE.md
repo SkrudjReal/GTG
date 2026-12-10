@@ -1,5 +1,24 @@
 # Project state
 
+## arch-v2 — unified zero-codegen MTProto 2.0 architecture & live -404 closure (2026-12-10)
+
+- Объединены наработки zero-codegen `arch-v2` (встроенные `.tl`, `tlpack`, `views`, `BuildAny`/`InvokeAny`, публичный bootstrap/DC resolver, transfer lanes) и MTProto 2.0 / continuous stream / codec-hardening / `api.ObjectClient` на ветке `arch-v2`.
+- **Закрыт корневой дефект транспортного `-404` на продакшн DC Telegram (`core/mtproto.go`)**:
+  - `SealInPlace` формировал случайный padding в диапазоне `[12, 1024]`, попадая в `padding == 1024` с вероятностью `1/64` (~1.56%/пакет). Постфрейминговая диагностика (`DiagSnapshot`) поймала точный кадр на DC2 (`plain=48`, `cipher=1096` → `padding=1024`), после которого DC через 1 RTT возвращал `transport status -404`.
+  - Исходящий padding ограничен `[12, 256]` (выравнивание по 16 байт, как в официальных клиентах Telegram); приём по-прежнему допускает `[12, 1024]`. Добавлен регрессионный тест `TestMTProtoSealInPlacePaddingBounds`.
+- **Ключевые архитектурные изменения**:
+  - `internal/bootstrap`: удалён legacy MTProto 1.0 (`legacy.go`), внедрён MTProto 2.0 `packetBox`, непрерывный `Stream` (до 128 параллельных RPC, writer-side control barrier перед шифрованием и аллокацией `msg_id`/`seq_no`, батчинг `msgs_ack` до 64, min-heap replay window 4096, `sentIDRing` для коррекции часов, `DiagSnapshot`, race-safe `wsConn`).
+  - `schema`/`tl`/`tlpack`: транзакционный `FetchCandidate` (валидация + компиляция до записи в кэш), `schema.Loader`, строгая валидация флагов/дубликатов, универсальные `!X`-результаты, безопасный `BuildAny` (точный `int64` через `int64`/десятичные строки/`json.Number`, отказ от небезопасных `float64` вне `±(2^53-1)` и циклов).
+  - `client`/`api`/`views`: атомарный неизменяемый `SchemaSnapshot`, single-copy `ObjectResult`, вызов `OnUpdate` строго вне блокировки соединения, generation-based параллельный `Managed`, `api.ObjectClient`.
+  - `client/transfer.go`: потоковый `TurboUpload` без неограниченного `io.ReadAll`, валидация размеров частей и лимита `MaxParts`, раздельные `ConnectionsPerDC`/`InFlightPerConnection`, полная CDN-ветка (`CTRCDN` AES-256-CTR + `VerifyCDNPart` SHA-256 + `cdnFileReuploadNeeded` + `getCdnFileHashes`, `ErrCDNHashMismatch`).
+- **Живая проверка на продакшн Telegram DC2 (с `-race`, бот-сессия, временный стенд удалён)**:
+  - `schema.Resolve(ModeTrack)`: Layer 237 (`decls=2756`, 0 предупреждений) — PASS.
+  - DH-хендшейк MTProto 2.0 DC2, single-flight, continuous single-flight — PASS.
+  - Continuous multiplexed soak: 30 раундов × 6 параллельных RPC + 10 ping = **489 кадров за 8.68 с** — **0 ошибок `-404`, 0 гонок**.
+  - `Managed` 8-way параллельный RPC — PASS (79 ms).
+  - Multiplexed `TurboUpload` (2×2, 1 MiB) — PASS (338 ms, 2.96 MiB/s).
+  - WebSocket `/apiws` DC2 MTProto 2.0 continuous 4-way параллельный RPC + ping — PASS.
+
 ## next-r8 — padded intermediate fix, crash recovery, A1/A2/A3 (2026-12-08)
 
 - Фикс padded intermediate (RandomizedIntermediate, тег 0xdddddddd): чтение

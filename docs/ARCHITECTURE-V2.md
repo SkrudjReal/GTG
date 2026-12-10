@@ -185,3 +185,34 @@ Verification summary on `arch-v2`:
 - `CGO_ENABLED=0` cross-builds pass for `linux/{amd64,arm64,386}` and `windows/{amd64,arm64,386}`.
 - Fuzz smoke: `tlpack.FuzzDecode` (1,019,608 execs), `tlpack.FuzzCompile` (741,319 execs), `tl.FuzzDynamicDecode` (1,074,214 execs) — 0 crashes.
 - Clean-room and secret-pattern scans: 0 hits.
+
+## Unified Architecture Closure (MTProto 2.0 + Continuous Stream + Hardened Core — 2026-12-10)
+
+Following cross-review on `arch-v2`, the dynamic zero-codegen core was unified with a full MTProto 2.0 multiplexed transport, transactional schema snapshots, strict codec validation, generation-based connection lifecycle, and CDN-verified transfers:
+
+1. **MTProto 2.0 Transport & Continuous Stream (`core`, `internal/bootstrap`)**:
+   - Removed legacy MTProto 1.0 SHA-1 path (`internal/bootstrap/legacy.go`); all encrypted sessions use MTProto 2.0 `packetBox` (`core.MTProto`, SHA-256 `msg_key` + AES-256-IGE).
+   - **Root-cause fix for Telegram transport `-404`**: `core.MTProto.SealInPlace` previously sampled random padding in `[12, 1024]`, emitting `padding == 1024` with probability `1/64` (~1.56%/packet), which production Telegram DCs reject with transport status `-404`. Outbound padding is now bounded to `[12, 256]` (16-byte aligned, matching official clients), while inbound decryption continues to accept `[12, 1024]`. Verified via `TestMTProtoSealInPlacePaddingBounds` and a 489-frame live DC2 `-race` soak with zero `-404` errors.
+   - Continuous `Stream` (`internal/bootstrap/stream.go`): single reader + single writer supporting up to 128 in-flight RPCs, batched `msgs_ack` (up to 64 IDs), bounded frame decoding (`32 MiB` budget, depth ≤ 16), min-heap replay window (4096 IDs), and exact outgoing-ID clock correction (`sentIDRing`).
+   - **Writer-side control barrier**: `Stream` enqueues unsealed payloads and performs `msg_id`/`seq_no` allocation and MTProto 2.0 sealing strictly in the single writer goroutine right before framing, so salt/time updates apply immediately to all pending writes and cancelled queued requests never allocate `seq_no`.
+   - Post-framing secret-free diagnostics ring (`DiagSnapshot`, 128 frames) recording direction, constructor ID, `msg_id` delta/mod4, `seq_no`, plaintext/ciphertext/framed lengths, `saltGen`, and transport status.
+   - Race-safe WebSocket transport (`wsConn.closed` via `atomic.Bool`).
+
+2. **Transactional Schema, Strict Codec & Hardened `BuildAny` (`schema`, `tl`, `tlpack`)**:
+   - `schema.FetchCandidate` validates, merges, and compiles candidates via `tlpack.Compile` before committing to the on-disk cache; invalid candidates never corrupt an existing cache. `ModeOffline` forces zero network requests.
+   - `schema.Loader` provides transactional zero-codegen schema loading and switching (`NewLoader`, `Current`, `Apply`) over embedded `.tl` snapshots.
+   - Strict schema/plan validation rejects orphan conditional flag fields, duplicate fields, oversized/over-deep structures, nil values, cyclic maps/objects, and mismatched boxed union types.
+   - Generic `!X` method result resolution (`tl.BindResult`, `tlpack.Object.ResultType`) decodes boxed, bare, scalar, and vector responses universally.
+   - `tlpack.BuildAny` preserves exact 64-bit integers via `int64`, strict decimal strings, and `json.Number`, while rejecting unsafe `float64` values outside `±(2^53 - 1)`, NaN/Inf, fractional floats, and overflow wrap-around.
+
+3. **Unified Client, Concurrent `Managed`, Views & `api.ObjectClient` (`client`, `api`, `views`)**:
+   - Single immutable `SchemaSnapshot{Schema, Registry, Layer, Epoch}` stored in one `atomic.Pointer[SchemaSnapshot]`; `SetSchema`/`SyncSchema` are atomic, return `ErrSchemaBusy` under contention, and never diverge between `Managed` and active sessions.
+   - Single-copy payload ownership on `ObjectResult` (`Value()`, `Raw()`, `DecodeError()`, `Dynamic()`, `At()`).
+   - `OnUpdate` callbacks execute strictly outside the client connection lock so handlers can invoke RPCs without deadlock.
+   - Generation-based `Managed` (`managedConn{gen, session, concurrent}` + `operationMutex`): concurrent RPCs run in parallel via `RLockContext` when streaming is enabled, while migration/reconnect/close take the exclusive lock and verify generation.
+   - `api.ObjectClient` / `api.ObjectInvoker` provide a typed-method bridge over zero-codegen dynamic objects.
+
+4. **Streaming & CDN-Verified Turbo Transfers (`client/transfer.go`, `views`)**:
+   - Unknown-size uploads (`size < 0`) stream through `upload.saveFilePart` with bounded memory (up to `10 MiB`), eliminating unbounded `io.ReadAll`.
+   - Enforces Telegram part-size divisors and `MaxParts` limits, separates `ConnectionsPerDC` from `InFlightPerConnection`, and bounds buffered prefetch memory (`MaxBufferedBytes`).
+   - Full Telegram CDN download path: decrypts chunks via AES-256-CTR (`core.CTRCDN`), verifies constant-time SHA-256 against Telegram `file_hashes` (`core.VerifyCDNPart`), handles `upload.cdnFileReuploadNeeded` (`upload.reuploadCdnFile` + `upload.getCdnFileHashes`), rejects tampered data with `ErrCDNHashMismatch` before writing, and marks `DownloadResult.CDNVerified = true` only after cryptographic verification.
