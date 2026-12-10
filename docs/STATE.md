@@ -1135,6 +1135,25 @@ force-push, no tags by agent.
     wall 41.64 s. `gofmt`, `go vet`, `go vet -asmdecl ./core`, `go test ./...`,
     12/12 examples, 6/6 `CGO_ENABLED=0` cross-builds, and 2.83M fuzz execs all
     green; clean-room & secret scans 0 hits.
+  - **Live production verification (2026-12-10, `arch-v2`)**:
+    - Added public `client.CreateAuthKey`, `client.HandshakeCount`, and
+      `client.DCMapResolver` (`client/bootstrap.go`) so external modules no
+      longer need `internal/bootstrap` for DH handshakes or DC migration.
+    - Auto-schema `schema.Resolve(ModeTrack)` fetched live Layer 237 upstream
+      (`decls=2756, crc=0.769`, over embedded Layer 236) and compiled cleanly.
+    - Bot API live: `getMe`, `sendMessage` -> `editMessageText` -> `deleteMessage`,
+      `sendDocument` + `getFile` + `Download` (SHA-256 exact match) + cleanup PASS.
+    - MTProto Bot live (Layer 237): DH handshake DC2, `Connect`, `help.getConfig`
+      (`dc_options=19`), `auth.importBotAuthorization`, `GetMeUser` matching Bot API,
+      vault save/restore (0 handshakes) + forced `bad_server_salt` auto-recovery,
+      `RunLifecycle` keepalive + disconnect recovery, WebSocket `/apiws` live PASS.
+    - MTProto User live (DC2, Layer 237): zero-handshake session connect, `GetMeUser`,
+      `contacts.resolveUsername` + `entities.Cache.IngestObject`, user -> bot
+      `messages.sendMessage`, bot `updates.getDifference` delivery, bot MTProto
+      `send` -> `edit` -> `delete(revoke)` PASS.
+    - Parallel Turbo Lanes live (4 lanes × 512 KiB, 2 MiB): `TurboUpload` (480 ms,
+      4.17 MiB/s) + `TurboDownloadBytes` (704 ms, 2.84 MiB/s, SHA-256 exact match),
+      test messages cleaned up PASS.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):

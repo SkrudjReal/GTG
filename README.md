@@ -23,15 +23,15 @@ _ = client.Run(ctx)
 User / MTProto side (dynamic-first, zero generated TL types):
 
 ```go
-result, _ := bootstrap.CreateAuthKeyDC(ctx, endpoint, bootstrap.Intermediate, false, 2) // or restore from vault
+result, _ := client.CreateAuthKey(ctx, "149.154.167.50:443", client.Intermediate, false, 2) // or restore from vault
 cfg := client.Config{
     Endpoint: result.Endpoint, Transport: client.Intermediate,
     AuthKey: result.AuthKey, ServerSalt: result.ServerSalt,
-    APIID: apiID, APIHash: []byte(apiHash),
+    APIID: apiID, APIHash: []byte(apiHash), DC: 2,
     DeviceModel: "gtg", SystemVersion: "go", AppVersion: "0.2", Language: "en",
     Schema: &schema.ResolveOptions{Mode: schema.ModeTrack, CacheDir: cacheDir, Fallback: true}, // optional auto-schema sync
 }
-managed, _ := client.DialManaged(cfg, resolver, client.RetryPolicy{MaxAttempts: 3, Backoff: 100 * time.Millisecond, MaxFloodWait: 30 * time.Second})
+managed, _ := client.DialManaged(cfg, client.DCMapResolver(nil, client.Intermediate, false), client.RetryPolicy{MaxAttempts: 3, Backoff: 100 * time.Millisecond, MaxFloodWait: 30 * time.Second})
 _ = managed.Connect(ctx)
 bot, _ := gtg.NewBot(gtg.WithTransport(gtg.MTProto), gtg.WithMTProto(managed), gtg.WithBotToken(token), gtg.WithAPI(apiID, apiHash))
 _, _ = bot.Authorize(ctx) // then bot.Send(ctx, peer, runtime.Plain("hello")) or bot.Invoke(ctx, "help.getConfig", nil)
