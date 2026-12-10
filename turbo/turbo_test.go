@@ -69,7 +69,7 @@ func (c *fakeClient) SavePart(ctx context.Context, fileID int64, part int32, dat
 	return nil
 }
 
-func (c *fakeClient) ReadPart(ctx context.Context, fileID int64, offset int64, limit int32) ([]byte, error) {
+func (c *fakeClient) ReadPart(ctx context.Context, ref []byte, offset int64, limit int32) ([]byte, error) {
 	c.file.mu.Lock()
 	defer c.file.mu.Unlock()
 	part := int32(offset / int64(limit))
@@ -136,7 +136,7 @@ func TestTurboRoundTrip(t *testing.T) {
 	if summary.SHA256 != sha256.Sum256(data) {
 		t.Fatal("upload digest mismatch")
 	}
-	got, down, err := Download(context.Background(), dialer, DownloadTarget{DC: 2, FileID: 9, Size: int64(len(data))}, options)
+	got, down, err := Download(context.Background(), dialer, DownloadTarget{DC: 2, Ref: []byte{9}, Size: int64(len(data))}, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestTurboWrongSizeAndConflict(t *testing.T) {
 	if _, err := Upload(context.Background(), dialer, UploadTarget{DC: 2, FileID: 1, Data: data}, options); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Download(context.Background(), dialer, DownloadTarget{DC: 2, FileID: 1, Size: int64(len(data))}, options); !errors.Is(err, ErrPart) {
+	if _, _, err := Download(context.Background(), dialer, DownloadTarget{DC: 2, Ref: []byte{1}, Size: int64(len(data))}, options); !errors.Is(err, ErrPart) {
 		t.Fatalf("short read accepted: %v", err)
 	}
 	conflict := newFakeFile()

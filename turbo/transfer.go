@@ -33,9 +33,9 @@ type UploadTarget struct {
 }
 
 type DownloadTarget struct {
-	DC     int32
-	FileID int64
-	Size   int64
+	DC   int32
+	Ref  []byte
+	Size int64
 }
 
 type partQueue struct {
@@ -196,7 +196,7 @@ func Download(ctx context.Context, dialer Dialer, target DownloadTarget, options
 				}
 				var chunk []byte
 				if err := retry(ctx, options, state, func() error {
-					data, err := state.client.ReadPart(ctx, target.FileID, offset, limit)
+					data, err := state.client.ReadPart(ctx, target.Ref, offset, limit)
 					if err != nil {
 						return err
 					}

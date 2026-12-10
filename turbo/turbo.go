@@ -28,7 +28,7 @@ func (m MigrateError) Error() string { return "gtg turbo: file migrate" }
 
 type FileClient interface {
 	SavePart(ctx context.Context, fileID int64, part int32, data []byte) error
-	ReadPart(ctx context.Context, fileID int64, offset int64, limit int32) ([]byte, error)
+	ReadPart(ctx context.Context, ref []byte, offset int64, limit int32) ([]byte, error)
 	Close() error
 }
 
