@@ -33,7 +33,7 @@ Until then there is no tag, no release, and no published module version.
 
 ## Post-build binary hardening (BLA, enabled by default in `build-dist`)
 
-Release builds (`scripts/build-dist.sh`, `scripts/build-dist.ps1`, and `.github/workflows/release.yml`) compile binaries with `-trimpath -ldflags='-s -w'` and apply post-build Counter-REA binary hardening via [bla-agents](https://github.com/qybaihe/bla) (`scripts/harden-bla.sh` / `scripts/harden-bla.ps1`) **by default** before writing `dist/SHA256SUMS`.
+Release builds (`scripts/build-dist.sh`, `scripts/build-dist.ps1`, and `.github/workflows/release.yml`) compile binaries with `garble -literals` (identifier and literal obfuscation, see `docs/SECURITY.md`), then `-trimpath -ldflags='-s -w'`, and apply post-build Counter-REA binary hardening via [bla-agents](https://github.com/qybaihe/bla) (`scripts/harden-bla.sh` / `scripts/harden-bla.ps1`) **by default** before writing `dist/SHA256SUMS`. The `-tiny` garble flag is never used: it breaks live behavior and weakens debugging value without helping the threat model.
 
 - **Zero impact on the Go library**: `go.mod` and all Go packages remain pure-Go with no Node.js or cgo dependency. Hardening runs strictly on compiled release binaries in `dist/` and never modifies Go source files.
 - **Prerequisite**: Node.js `>=22.23.4` (or `>=24`).
