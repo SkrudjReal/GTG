@@ -4986,7 +4986,43 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 	if sent == nil {
 		return errors.New("send: no message in response")
 	}
-	fmt.Printf("SENT message_id=%d chat=%d size=%d\n", sent.ID, sent.Chat.ID, size)
+	var check tl.Dynamic
+	if peer.Kind == "channel" {
+		check, err = managed.Call(ctx, tl.Dynamic{Name: "channels.getMessages", Fields: map[string]any{
+			"channel": tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}},
+			"id":      []any{int32(sent.ID)},
+		}})
+	} else {
+		check, err = managed.Call(ctx, runtime.GetMessagesRequest(sent.ID))
+	}
+	if err != nil {
+		return fmt.Errorf("confirm: %w", err)
+	}
+	confirmed := false
+	for _, item := range dynList(check.Fields["messages"]) {
+		if message, ok := dynDynamic(item); ok {
+			if id, _ := dynInt64(message.Fields["id"]); id == sent.ID {
+				confirmed = true
+			}
+		}
+	}
+	if !confirmed {
+		return errors.New("confirm: message not found via getMessages")
+	}
+	fmt.Printf("SENT message_id=%d chat=%d size=%d confirmed\n", sent.ID, sent.Chat.ID, size)
+	if peer.Kind == "channel" {
+		remove := tlgen.NewMethodChannelsDeleteMessages_84C1FD4E()
+		remove.FChannel1 = tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}
+		remove.FId2 = []any{int32(sent.ID)}
+		_, err = managed.Call(ctx, remove.Request())
+	} else {
+		remove := tlgen.MethodMessagesDeleteMessages_E58E95D2{FRevoke2: true, FId3: []any{int32(sent.ID)}}
+		_, err = managed.Call(ctx, remove.Request())
+	}
+	if err != nil {
+		return fmt.Errorf("delete: %w", err)
+	}
+	fmt.Printf("DELETED message_id=%d\n", sent.ID)
 	return nil
 }
 

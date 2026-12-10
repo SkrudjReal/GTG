@@ -68,8 +68,27 @@ Test Bot") is alive. Rerun with it:
 The earlier L5 decode error was confirmed to be the revoked-session quirk
 described above, not a regression.
 
-## Still open
+## 2026-12-10 — turbo lanes L14: PASS
 
-Group send-file and channel send-file (--send-file --chat-type group/channel)
-and the 60-100 MiB turbo run with the 1-vs-N lanes measurement: waiting on
-the turbo wiring step (gtg-live --turbo), then run and record here.
+`gtg-live --live --steps L14` (64 MiB random file, saveBigFilePart lanes,
+auto-resolved file DC via auth.export/importAuthorization with an
+importBotAuthorization bridge for the account home DC): upload 1 lane
+72.4 s vs 8 lanes 12.1 s (~6x), download 8 lanes 34.9 s, SHA-256 match,
+message deleted. Measurement recorded once for the report, as instructed.
+
+## 2026-12-10 — group/channel send-file: EXTERNAL BLOCKER
+
+`--send-file --chat-type group|channel --confirm-chat` was implemented with
+getMessages confirmation and own-message deletion, but the two mandated
+target chats (4304786869, 2051604740) are not reachable by the live bot:
+Bot API sendMessage answers "Bad Request: chat not found" for both id forms
+(raw and -100 prefix) and MTProto channels.getChannels answers CHANNEL_INVALID
+with the cached access hashes (a bot has no getDialogs to refresh them:
+BOT_METHOD_INVALID). Evidence: curl sendMessage http=400 chat not found;
+probe getChannels RPC 400 CHANNEL_INVALID. Creating new chats or bots is
+forbidden by the rules, so the sub-item is parked until the owner adds the
+live bot ("GTG Live Test Bot", id 9222141834) to both chats or names other
+targets. Commands to rerun then:
+
+    GTG_CHAT_ID=4304786869  gtg-live --live --send-file <file> --chat-type group --confirm-chat
+    GTG_CHAT_ID=2051604740  gtg-live --live --send-file <file> --chat-type channel --confirm-chat

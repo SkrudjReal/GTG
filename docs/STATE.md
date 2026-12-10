@@ -1121,6 +1121,11 @@ force-push, no tags by agent.
   derives flag bits from presence). No tlgen imports remain in runtime.
   Full suite green incl. client e2e. Migration of updates/auth/api/
   runtime complete; live tests L1/L2/L5/L7 next.
+- 4T group/channel send-file EXTERNAL BLOCKER: mandated target chats
+  4304786869/2051604740 unreachable by the live bot (Bot API "chat not
+  found" both id forms; MTProto CHANNEL_INVALID; bots have no getDialogs).
+  send-file itself implements confirm via getMessages + delete own message.
+  Parked (docs/LIVE.md); needs bot added to chats. Continuing 4S.
 - Stage 4T LIVE TURBO PASS (L14, 2026-12-10): file-DC dialer with
   auth.export/importAuthorization + importBotAuthorization bridge for the
   account home DC (bot lives on DC5; saveFilePart migrates there -
