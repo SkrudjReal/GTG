@@ -1,5 +1,10 @@
 # Project state
 
+## ПРОТОКОЛ 2026-12-10 — обфускация и интеграция потоков
+- Мерж MTProto 2 потока (98097fe) + интеграция тестов: их 160 файлов возвращены как актуальная база, сьют зелёная (24 пакета). Аудит: corpus tests-archive обновлён до 137 зелёных файлов (бенчи/live/soak вырезаны), дерево без тестов (-19599 строк). Запушено: GTG arch-v2 2d756b6, tests-archive 5be793e.
+- Обфускация ПОЛНОСТЬЮ: garble -literals (без -tiny) → gtg-live 36,106,467 б vs normal 13,783,491 б; строки вырезаны (api.telegram.org/GTG_LIVE/i-execute/пути GTG = 0 при 1/3/1993/1969 в normal); BLA harden (bla-agents@3.9.1, intensity=bankrupt, Node 22) → 37,278,102 б, verify ok. Живой смоук обфусцированного+хардненного бинаря: L1 PASS (getMe/send/edit/delete/document/getUpdates), L2/L5/L7 PASS (initConnection layer=236, handshake, getState, differenceEmpty).
+- Скрипты: scripts/build-obfuscated.sh (GOGC=10 GOMEMLIMIT=700MiB — иначе OOM на botapi), scripts/check-obfuscated.sh (замеры+строки), scripts/test-essential.sh (гейт).
+
 ## arch-v2 — unified zero-codegen MTProto 2.0 architecture & live -404 closure (2026-12-10)
 
 - Объединены наработки zero-codegen `arch-v2` (встроенные `.tl`, `tlpack`, `views`, `BuildAny`/`InvokeAny`, публичный bootstrap/DC resolver, transfer lanes) и MTProto 2.0 / continuous stream / codec-hardening / `api.ObjectClient` на ветке `arch-v2`.
