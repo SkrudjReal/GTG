@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 var ErrLifecycle = errors.New("gtg: client lifecycle failed")
@@ -55,6 +56,68 @@ func DialManaged(config Config, resolver DCResolver, policy RetryPolicy) (*Manag
 	return NewManaged(config, func(ctx context.Context, config Config) (RPCSession, error) {
 		return Dial(ctx, config)
 	}, resolver, policy)
+}
+
+type objectSession interface {
+	CallObject(context.Context, string, map[string]tlpack.Value) (*tlpack.Object, error)
+}
+
+func (x *Managed) CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
+	if x == nil || name == "" {
+		return nil, ErrLifecycle
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.closed {
+		return nil, ErrLifecycle
+	}
+	var last error
+	for attempt := 0; attempt < x.policy.MaxAttempts; attempt++ {
+		session, err := x.ensure(ctx)
+		if err == nil {
+			caller, ok := session.(objectSession)
+			if !ok {
+				err = ErrLifecycle
+			} else {
+				var object *tlpack.Object
+				object, err = caller.CallObject(ctx, name, fields)
+				if err == nil {
+					return object, nil
+				}
+			}
+		}
+		last = err
+		var rpc *RPCError
+		if errors.As(err, &rpc) {
+			if rpc.MigrateDC > 0 && x.resolve != nil {
+				if err := x.migrate(ctx, rpc.MigrateDC); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if rpc.FloodWait > 0 {
+				wait := time.Duration(rpc.FloodWait) * time.Second
+				if x.policy.MaxFloodWait == 0 || wait > x.policy.MaxFloodWait {
+					return nil, err
+				}
+				if waitContext(ctx, wait) != nil {
+					return nil, ctx.Err()
+				}
+				continue
+			}
+			return nil, err
+		}
+		x.drop()
+		if attempt+1 < x.policy.MaxAttempts && x.policy.Backoff != 0 {
+			if waitContext(ctx, x.policy.Backoff) != nil {
+				return nil, ctx.Err()
+			}
+		}
+	}
+	if last == nil {
+		last = ErrLifecycle
+	}
+	return nil, last
 }
 
 func (x *Managed) Call(ctx context.Context, request tl.Dynamic) (tl.Dynamic, error) {

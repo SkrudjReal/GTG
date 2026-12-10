@@ -1090,6 +1090,16 @@ force-push, no tags by agent.
   plain, unknown). Tests green (tlpack, client incl. e2e fake, views).
   Next: migrate updates -> auth -> api -> runtime onto InvokeObject +
   views, then delete typed paths; optional `gtg gen views` deferred.
+- Stage 4.2 slice B — package `updates` migrated to the dynamic core:
+  engine + fetcher speak tlpack.Object (ObjectCaller.CallObject interface,
+  difference/state parsing via object accessors, updateNewMessage synthesis
+  via hot registry); `entities.IngestObject`; `updates.LegacyHandler/
+  LegacyDynamic` bridge keeps runtime decode path during transition;
+  client gains Client/Managed.CallObject (Managed delegates to object
+  sessions with the legacy retry/migrate/flood policy); rpc results are
+  deep-copied at the decode boundary (message buffers are wiped).
+  Legacy fetcher's generated calls are gone. All tests green incl. client
+  e2e/soak/media_wire through the new path. Next: auth -> api -> runtime.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):

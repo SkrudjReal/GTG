@@ -8,13 +8,82 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/entities"
+	"github.com/i-execute/GTG/internal/tlparse"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 	"github.com/i-execute/GTG/updates"
 )
 
+const mtprotoFixtureSchema = `
+peerUser#59511722 user_id:long = Peer;
+message#7600b9d3 flags:# id:int peer_id:Peer from_id:flags.8?Peer date:int message:string = Message;
+updateNewMessage#1f2b0afd message:Message pts:int pts_count:int = Update;
+user#d165f6b2 flags:# min:flags.10?true id:long access_hash:flags.0?long username:flags.2?string phone:flags.4?string = User;
+chat#41cbf256 id:long title:string = Chat;
+updates.state#a56c2a3e pts:int qts:int date:int seq:int = updates.State;
+updates.difference#00f49ca0 new_messages:vector<Message> other_updates:vector<Update> users:vector<User> chats:vector<Chat> state:updates.State = updates.Difference;
+`
+
+func mtprotoRegistry(t *testing.T) *tlpack.Registry {
+	t.Helper()
+	parsed, err := tlparse.Parse([]byte(mtprotoFixtureSchema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := tlpack.Compile(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tlpack.Set(reg)
+	return reg
+}
+
+func mtprotoObject(t *testing.T, name string, fields map[string]any) *tlpack.Object {
+	t.Helper()
+	reg := mtprotoRegistry(t)
+	plan, ok := reg.PlanByName(name)
+	if !ok {
+		t.Fatalf("missing %s", name)
+	}
+	obj := tlpack.NewObject(plan)
+	for key, value := range fields {
+		if !obj.Set(key, mtprotoValue(t, value)) {
+			t.Fatalf("%s: set %s failed", name, key)
+		}
+	}
+	return obj
+}
+
+func mtprotoValue(t *testing.T, value any) tlpack.Value {
+	t.Helper()
+	switch value := value.(type) {
+	case *tlpack.Object:
+		return tlpack.VObject(value)
+	case []any:
+		list := make([]tlpack.Value, 0, len(value))
+		for _, item := range value {
+			list = append(list, mtprotoValue(t, item))
+		}
+		return tlpack.VList(list)
+	case int32:
+		return tlpack.VInt32(value)
+	case int64:
+		return tlpack.VInt64(value)
+	case string:
+		return tlpack.VString(value)
+	case bool:
+		if value {
+			return tlpack.VTrue()
+		}
+	}
+	t.Fatalf("unsupported fixture value %T", value)
+	return tlpack.Value{}
+}
+
 type fakeMTProtoCaller struct {
 	mu         sync.Mutex
-	difference tl.Dynamic
+	difference *tlpack.Object
+	state      *tlpack.Object
 	calls      []tl.Dynamic
 	authorized bool
 }
@@ -23,10 +92,16 @@ func (x *fakeMTProtoCaller) Call(ctx context.Context, value tl.Dynamic) (tl.Dyna
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.calls = append(x.calls, value)
-	if value.Name == "updates.getDifference" {
-		return x.difference, nil
-	}
 	return tl.Dynamic{Name: "updates", Fields: map[string]any{}}, nil
+}
+
+func (x *fakeMTProtoCaller) CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if name == "updates.getState" {
+		return x.state, nil
+	}
+	return x.difference, nil
 }
 
 func (x *fakeMTProtoCaller) AuthorizeBot(ctx context.Context, token []byte) (tl.Dynamic, error) {
@@ -37,17 +112,23 @@ func (x *fakeMTProtoCaller) AuthorizeBot(ctx context.Context, token []byte) (tl.
 }
 
 func TestMTProtoAdapterRunSendAndErrors(t *testing.T) {
-	message := tl.Dynamic{Name: "message", Fields: map[string]any{
+	message := mtprotoObject(t, "message", map[string]any{
 		"id":      int32(7),
 		"date":    int32(8),
-		"peer_id": tl.Dynamic{Name: "peerUser", Fields: map[string]any{"user_id": int64(9)}},
-		"from_id": tl.Dynamic{Name: "peerUser", Fields: map[string]any{"user_id": int64(10)}},
+		"peer_id": mtprotoObject(t, "peerUser", map[string]any{"user_id": int64(9)}),
+		"from_id": mtprotoObject(t, "peerUser", map[string]any{"user_id": int64(10)}),
 		"message": "hello",
-	}}
-	caller := &fakeMTProtoCaller{difference: tl.Dynamic{Name: "updates.difference", Fields: map[string]any{
-		"other_updates": []any{tl.Dynamic{Name: "updateNewMessage", Fields: map[string]any{"message": message}}},
-		"state":         tl.Dynamic{Name: "updates.state", Fields: map[string]any{"pts": int32(0), "qts": int32(0), "date": int32(0), "seq": int32(0)}},
-	}}}
+	})
+	caller := &fakeMTProtoCaller{
+		difference: mtprotoObject(t, "updates.difference", map[string]any{
+			"new_messages":  []any{},
+			"other_updates": []any{mtprotoObject(t, "updateNewMessage", map[string]any{"message": message, "pts": int32(1), "pts_count": int32(1)})},
+			"users":         []any{},
+			"chats":         []any{},
+			"state":         mtprotoObject(t, "updates.state", map[string]any{"pts": int32(0), "qts": int32(0), "date": int32(0), "seq": int32(0)}),
+		}),
+		state: mtprotoObject(t, "updates.state", map[string]any{"pts": int32(1), "qts": int32(0), "date": int32(0), "seq": int32(0)}),
+	}
 	state, err := updates.New(updates.Snapshot{})
 	if err != nil {
 		t.Fatal(err)

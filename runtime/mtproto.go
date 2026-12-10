@@ -26,16 +26,21 @@ type BotAuthorizer interface {
 	AuthorizeBot(context.Context, []byte) (tl.Dynamic, error)
 }
 
+type MTProtoCaller interface {
+	updates.Caller
+	updates.ObjectCaller
+}
+
 type MTProtoAdapter struct {
 	mu       sync.Mutex
-	caller   updates.Caller
+	caller   MTProtoCaller
 	state    *updates.State
 	cache    *entities.Cache
 	interval time.Duration
 	running  bool
 }
 
-func NewMTProtoAdapter(caller updates.Caller, state *updates.State, cache *entities.Cache, interval time.Duration) (*MTProtoAdapter, error) {
+func NewMTProtoAdapter(caller MTProtoCaller, state *updates.State, cache *entities.Cache, interval time.Duration) (*MTProtoAdapter, error) {
 	if caller == nil || state == nil || cache == nil || interval < 100*time.Millisecond || interval > time.Minute {
 		return nil, ErrMTProto
 	}
@@ -70,7 +75,7 @@ func (x *MTProtoAdapter) Run(ctx context.Context, dispatch Handler) error {
 		x.running = false
 		x.mu.Unlock()
 	}()
-	engine, err := updates.NewTelegramEngine(x.state, x.caller, x.cache, func(ctx context.Context, value tl.Dynamic) error {
+	engine, err := updates.NewTelegramEngine(x.state, x.caller, x.cache, updates.LegacyHandler(func(ctx context.Context, value tl.Dynamic) error {
 		updates, err := DecodeMTProtoUpdate(value)
 		if err != nil {
 			return err
@@ -84,7 +89,7 @@ func (x *MTProtoAdapter) Run(ctx context.Context, dispatch Handler) error {
 			}
 		}
 		return nil
-	})
+	}))
 	if err != nil {
 		return err
 	}

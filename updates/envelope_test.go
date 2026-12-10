@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 func TestStateSequenceRange(t *testing.T) {
@@ -28,19 +28,24 @@ func TestEngineExpandsUpdateEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen []string
-	engine, err := NewEngine(state, nil, func(ctx context.Context, value tl.Dynamic) error {
-		seen = append(seen, value.Name)
+	engine, err := NewEngine(state, nil, func(ctx context.Context, value *tlpack.Object) error {
+		seen = append(seen, objectName(value))
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope := tl.Dynamic{Name: "updatesCombined", Fields: map[string]any{
-		"updates":   []any{tl.Dynamic{Name: "updateOne", Fields: map[string]any{"pts": int32(11), "pts_count": int32(1)}}, tl.Dynamic{Name: "updateTwo", Fields: map[string]any{"pts": int32(12), "pts_count": int32(1)}}},
+	envelope := fixture(t, "updatesCombined", map[string]any{
+		"updates": []any{
+			fixture(t, "updateOne", map[string]any{"pts": int32(11), "pts_count": int32(1)}),
+			fixture(t, "updateTwo", map[string]any{"pts": int32(12), "pts_count": int32(1)}),
+		},
+		"users":     []any{},
+		"chats":     []any{},
 		"date":      int32(9),
 		"seq_start": int32(5),
 		"seq":       int32(6),
-	}}
+	})
 	if err := engine.Apply(context.Background(), envelope); err != nil {
 		t.Fatal(err)
 	}
@@ -55,14 +60,17 @@ func TestEngineExpandsShortUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var seen string
-	engine, err := NewEngine(state, nil, func(ctx context.Context, value tl.Dynamic) error {
-		seen = value.Name
+	engine, err := NewEngine(state, nil, func(ctx context.Context, value *tlpack.Object) error {
+		seen = objectName(value)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := engine.Apply(context.Background(), tl.Dynamic{Name: "updateShort", Fields: map[string]any{"update": tl.Dynamic{Name: "updateOne", Fields: map[string]any{"pts": int32(11), "pts_count": int32(1)}}, "date": int32(2)}}); err != nil {
+	if err := engine.Apply(context.Background(), fixture(t, "updateShort", map[string]any{
+		"update": fixture(t, "updateOne", map[string]any{"pts": int32(11), "pts_count": int32(1)}),
+		"date":   int32(2),
+	})); err != nil {
 		t.Fatal(err)
 	}
 	if seen != "updateOne" || state.Snapshot() != (Snapshot{PTS: 11, Date: 2}) {

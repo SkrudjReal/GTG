@@ -244,6 +244,20 @@ func (o *Object) Set(name string, value Value) bool {
 	return true
 }
 
+func (o *Object) EachField(fn func(name string, value Value) bool) {
+	if o == nil || o.plan == nil {
+		return
+	}
+	for ord := range o.plan.ops {
+		if o.values[ord].kind == KindInvalid {
+			continue
+		}
+		if !fn(o.plan.ops[ord].name, o.values[ord]) {
+			return
+		}
+	}
+}
+
 func (o *Object) At(path string) (Value, bool) {
 	current := Value{kind: KindObject, obj: o}
 	for _, segment := range splitPath(path) {

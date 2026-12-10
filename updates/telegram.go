@@ -6,8 +6,8 @@ import (
 	"math"
 
 	"github.com/i-execute/GTG/entities"
-	"github.com/i-execute/GTG/internal/tlgen"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 var ErrTelegramDifference = errors.New("gtg: invalid telegram difference")
@@ -16,7 +16,11 @@ type Caller interface {
 	Call(context.Context, tl.Dynamic) (tl.Dynamic, error)
 }
 
-func NewTelegramFetcher(caller Caller, cache *entities.Cache) Fetcher {
+type ObjectCaller interface {
+	CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error)
+}
+
+func NewTelegramFetcher(caller ObjectCaller, cache *entities.Cache) Fetcher {
 	if caller == nil {
 		return nil
 	}
@@ -24,18 +28,16 @@ func NewTelegramFetcher(caller Caller, cache *entities.Cache) Fetcher {
 		if from.PTS > math.MaxInt32 || from.QTS > math.MaxInt32 || from.Date > math.MaxInt32 {
 			return Difference{}, ErrTelegramDifference
 		}
-		request := tlgen.MethodUpdatesGetDifference_19C2F763{
-			FFlags1: 0,
-			FPts2:   int32(from.PTS),
-			FDate5:  int32(from.Date),
-			FQts6:   int32(from.QTS),
-		}.Request()
-		value, err := caller.Call(ctx, request)
+		value, err := caller.CallObject(ctx, "updates.getDifference", map[string]tlpack.Value{
+			"pts":  tlpack.VInt32(int32(from.PTS)),
+			"date": tlpack.VInt32(int32(from.Date)),
+			"qts":  tlpack.VInt32(int32(from.QTS)),
+		})
 		if err != nil {
 			return Difference{}, err
 		}
 		if cache != nil {
-			if err := cache.Ingest(value); err != nil {
+			if err := cache.IngestObject(value); err != nil {
 				return Difference{}, err
 			}
 		}
@@ -43,7 +45,7 @@ func NewTelegramFetcher(caller Caller, cache *entities.Cache) Fetcher {
 	}
 }
 
-func NewTelegramEngine(state *State, caller Caller, cache *entities.Cache, handle Handler) (*Engine, error) {
+func NewTelegramEngine(state *State, caller ObjectCaller, cache *entities.Cache, handle Handler) (*Engine, error) {
 	fetch := NewTelegramFetcher(caller, cache)
 	if caller == nil {
 		return nil, ErrTelegramDifference
@@ -52,30 +54,46 @@ func NewTelegramEngine(state *State, caller Caller, cache *entities.Cache, handl
 	if err != nil || cache == nil {
 		return engine, err
 	}
-	engine.observe = func(ctx context.Context, value tl.Dynamic) error {
-		return cache.Ingest(value)
+	engine.observe = func(ctx context.Context, value *tlpack.Object) error {
+		return cache.IngestObject(value)
 	}
 	return engine, nil
 }
 
-func telegramDifference(ctx context.Context, caller Caller, value tl.Dynamic, from Snapshot) (Difference, error) {
-	switch value.Name {
+func telegramDifference(ctx context.Context, caller ObjectCaller, value *tlpack.Object, from Snapshot) (Difference, error) {
+	switch objectName(value) {
 	case "updates.difference":
-		state, ok := snapshot(value.Fields["state"])
+		stateValue, ok := objectObject(value, "state")
 		if !ok {
 			return Difference{}, ErrTelegramDifference
 		}
-		return Difference{Updates: differenceUpdates(value), State: state, Final: true}, nil
+		state, ok := snapshot(stateValue)
+		if !ok {
+			return Difference{}, ErrTelegramDifference
+		}
+		updates, err := differenceUpdates(value)
+		if err != nil {
+			return Difference{}, err
+		}
+		return Difference{Updates: updates, State: state, Final: true}, nil
 	case "updates.differenceSlice":
-		state, ok := snapshot(value.Fields["intermediate_state"])
+		stateValue, ok := objectObject(value, "intermediate_state")
 		if !ok {
 			return Difference{}, ErrTelegramDifference
 		}
-		return Difference{Updates: differenceUpdates(value), State: state, Final: false}, nil
+		state, ok := snapshot(stateValue)
+		if !ok {
+			return Difference{}, ErrTelegramDifference
+		}
+		updates, err := differenceUpdates(value)
+		if err != nil {
+			return Difference{}, err
+		}
+		return Difference{Updates: updates, State: state, Final: false}, nil
 	case "updates.differenceEmpty":
 		state := from
-		date, dateOK := telegramInt(value.Fields["date"])
-		sequence, sequenceOK := telegramInt(value.Fields["seq"])
+		date, dateOK := objectInt(value, "date")
+		sequence, sequenceOK := objectInt(value, "seq")
 		if !dateOK || !sequenceOK || date < from.Date || sequence < from.Seq {
 			return Difference{}, ErrTelegramDifference
 		}
@@ -89,8 +107,8 @@ func telegramDifference(ctx context.Context, caller Caller, value tl.Dynamic, fr
 	}
 }
 
-func telegramState(ctx context.Context, caller Caller) (Difference, error) {
-	value, err := caller.Call(ctx, tlgen.NewMethodUpdatesGetState_EDD4882A().Request())
+func telegramState(ctx context.Context, caller ObjectCaller) (Difference, error) {
+	value, err := caller.CallObject(ctx, "updates.getState", nil)
 	if err != nil {
 		return Difference{}, err
 	}
@@ -101,54 +119,37 @@ func telegramState(ctx context.Context, caller Caller) (Difference, error) {
 	return Difference{State: state, Final: true}, nil
 }
 
-func differenceUpdates(value tl.Dynamic) []tl.Dynamic {
-	updates := updatesField(value.Fields["other_updates"])
-	for _, message := range updatesField(value.Fields["new_messages"]) {
-		updates = append(updates, tl.Dynamic{Name: "updateNewMessage", Fields: map[string]any{"message": message}})
-	}
-	return updates
-}
-
-func updatesField(value any) []tl.Dynamic {
-	raw, ok := value.([]any)
-	if !ok {
-		return nil
-	}
-	result := make([]tl.Dynamic, 0, len(raw))
-	for _, item := range raw {
-		if update, ok := item.(tl.Dynamic); ok {
-			result = append(result, update)
+func differenceUpdates(value *tlpack.Object) ([]*tlpack.Object, error) {
+	updates, _ := objectObjects(value, "other_updates")
+	messages, ok := objectObjects(value, "new_messages")
+	if ok && len(messages) > 0 {
+		reg := tlpack.Current()
+		if reg == nil {
+			return nil, ErrTelegramDifference
+		}
+		plan, ok := reg.PlanByName("updateNewMessage")
+		if !ok {
+			return nil, ErrTelegramDifference
+		}
+		for _, message := range messages {
+			wrapped := tlpack.NewObject(plan)
+			wrapped.Set("message", tlpack.VObject(message))
+			updates = append(updates, wrapped)
 		}
 	}
-	return result
+	return updates, nil
 }
 
-func snapshot(value any) (Snapshot, bool) {
-	dynamic, ok := value.(tl.Dynamic)
-	if !ok || dynamic.Name != "updates.state" {
+func snapshot(value *tlpack.Object) (Snapshot, bool) {
+	if objectName(value) != "updates.state" {
 		return Snapshot{}, false
 	}
-	pts, ptsOK := telegramInt(dynamic.Fields["pts"])
-	qts, qtsOK := telegramInt(dynamic.Fields["qts"])
-	date, dateOK := telegramInt(dynamic.Fields["date"])
-	sequence, sequenceOK := telegramInt(dynamic.Fields["seq"])
-	if !ptsOK || !qtsOK || !dateOK || !sequenceOK || pts < 0 || qts < 0 || date < 0 || sequence < 0 {
+	pts, ptsOK := objectInt(value, "pts")
+	qts, qtsOK := objectInt(value, "qts")
+	date, dateOK := objectInt(value, "date")
+	sequence, sequenceOK := objectInt(value, "seq")
+	if !ptsOK || !qtsOK || !dateOK || !sequenceOK {
 		return Snapshot{}, false
 	}
 	return Snapshot{PTS: pts, QTS: qts, Date: date, Seq: sequence}, true
-}
-
-func telegramInt(value any) (int, bool) {
-	switch value := value.(type) {
-	case int:
-		return value, value >= 0
-	case int32:
-		return int(value), value >= 0
-	case int64:
-		if value < 0 || value > math.MaxInt {
-			return 0, false
-		}
-		return int(value), true
-	}
-	return 0, false
 }

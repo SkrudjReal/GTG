@@ -65,21 +65,14 @@ func (r *ObjectResult) At(path string) (tlpack.Value, bool) {
 	return r.object.At(path)
 }
 
-func (x *Client) InvokeObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*ObjectResult, error) {
-	if x == nil || name == "" {
-		return nil, ErrRPC
-	}
-	reg := registryNow()
-	if reg == nil {
-		return nil, ErrRPC
-	}
+func buildObjectRequest(reg *tlpack.Registry, name string, fields map[string]tlpack.Value) (*tlpack.Plan, []byte, error) {
 	plan, ok := reg.PlanByName(name)
 	if !ok || !plan.Function {
-		return nil, fmt.Errorf("%w: unknown method %q", ErrRPC, name)
+		return nil, nil, fmt.Errorf("%w: unknown method %q", ErrRPC, name)
 	}
 	for key := range fields {
 		if _, ok := plan.FieldIndex(key); !ok {
-			return nil, fmt.Errorf("%w: %s: unknown field %q", ErrParam, name, key)
+			return nil, nil, fmt.Errorf("%w: %s: unknown field %q", ErrParam, name, key)
 		}
 	}
 	obj := tlpack.NewObject(plan)
@@ -88,7 +81,22 @@ func (x *Client) InvokeObject(ctx context.Context, name string, fields map[strin
 	}
 	request, err := tlpack.Encode(obj)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrParam, name, err)
+		return nil, nil, fmt.Errorf("%w: %s: %v", ErrParam, name, err)
+	}
+	return plan, request, nil
+}
+
+func (x *Client) InvokeObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*ObjectResult, error) {
+	if x == nil || name == "" {
+		return nil, ErrRPC
+	}
+	reg := registryNow()
+	if reg == nil {
+		return nil, ErrRPC
+	}
+	plan, request, err := buildObjectRequest(reg, name, fields)
+	if err != nil {
+		return nil, err
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -106,7 +114,7 @@ func (x *Client) InvokeObject(ctx context.Context, name string, fields map[strin
 	}
 	defer clearMessages(messages)
 	for _, message := range messages {
-		result, matched, err := x.decodeObjectRPCResult(message, requestID, reg, plan.Result)
+		result, matched, err := decodeObjectRPCResult(message, requestID, reg, plan.Result)
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +125,19 @@ func (x *Client) InvokeObject(ctx context.Context, name string, fields map[strin
 	return nil, fmt.Errorf("%w: response did not match request", ErrRPC)
 }
 
-func (x *Client) decodeObjectRPCResult(message []byte, requestID uint64, reg *tlpack.Registry, resultExpr string) (*ObjectResult, bool, error) {
+func (x *Client) CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
+	result, err := x.InvokeObject(ctx, name, fields)
+	if err != nil {
+		return nil, err
+	}
+	object := result.Object()
+	if object == nil {
+		return nil, ErrRPC
+	}
+	return object, nil
+}
+
+func decodeObjectRPCResult(message []byte, requestID uint64, reg *tlpack.Registry, resultExpr string) (*ObjectResult, bool, error) {
 	rpcResult, ok := reg.PlanByName("rpc_result")
 	if !ok || len(message) < 12 || binaryLittle(message[:4]) != rpcResult.Constructor {
 		return nil, false, nil
@@ -125,10 +145,29 @@ func (x *Client) decodeObjectRPCResult(message []byte, requestID uint64, reg *tl
 	if binaryLittle64(message[4:12]) != requestID {
 		return nil, false, nil
 	}
-	return x.decodeObjectResult(message[12:], reg, resultExpr)
+	return decodeObjectResult(message[12:], reg, resultExpr)
 }
 
-func (x *Client) decodeObjectResult(data []byte, reg *tlpack.Registry, resultExpr string) (*ObjectResult, bool, error) {
+func decodeObjectResult(data []byte, reg *tlpack.Registry, resultExpr string) (*ObjectResult, bool, error) {
+	result, matched, err := decodeObjectResultBorrowed(data, reg, resultExpr)
+	if result == nil {
+		return result, matched, err
+	}
+	return &ObjectResult{object: result.object.Copy(), list: copyValues(result.list), unknown: result.unknown}, matched, err
+}
+
+func copyValues(values []tlpack.Value) []tlpack.Value {
+	if values == nil {
+		return nil
+	}
+	out := make([]tlpack.Value, len(values))
+	for index := range values {
+		out[index] = values[index].Copy()
+	}
+	return out
+}
+
+func decodeObjectResultBorrowed(data []byte, reg *tlpack.Registry, resultExpr string) (*ObjectResult, bool, error) {
 	gzipPlan, hasGzip := reg.PlanByName("gzip_packed")
 	if hasGzip && len(data) >= 4 && binaryLittle(data[:4]) == gzipPlan.Constructor {
 		packed, err := tlBytes(data[4:])
@@ -141,7 +180,7 @@ func (x *Client) decodeObjectResult(data []byte, reg *tlpack.Registry, resultExp
 			return nil, true, ErrRPC
 		}
 		defer clear(plain)
-		return x.decodeObjectResult(plain, reg, resultExpr)
+		return decodeObjectResultBorrowed(plain, reg, resultExpr)
 	}
 	value, unknown, err := tlpack.DecodeResult(reg, data, tlpack.DefaultLimits(), resultExpr)
 	if err != nil {
