@@ -216,3 +216,35 @@ Following cross-review on `arch-v2`, the dynamic zero-codegen core was unified w
    - Unknown-size uploads (`size < 0`) stream through `upload.saveFilePart` with bounded memory (up to `10 MiB`), eliminating unbounded `io.ReadAll`.
    - Enforces Telegram part-size divisors and `MaxParts` limits, separates `ConnectionsPerDC` from `InFlightPerConnection`, and bounds buffered prefetch memory (`MaxBufferedBytes`).
    - Full Telegram CDN download path: decrypts chunks via AES-256-CTR (`core.CTRCDN`), verifies constant-time SHA-256 against Telegram `file_hashes` (`core.VerifyCDNPart`), handles `upload.cdnFileReuploadNeeded` (`upload.reuploadCdnFile` + `upload.getCdnFileHashes`), rejects tampered data with `ErrCDNHashMismatch` before writing, and marks `DownloadResult.CDNVerified = true` only after cryptographic verification.
+
+## Итоги: до / после
+
+| Показатель | main (до) | arch-v2 (после) |
+|---|---|---|
+| Коммитов в истории | 16 236 | 3 (squashed перенос) + инкрементальные этапы |
+| Строк Go | 297 182 (из них 255 222 сгенерированных) | 45 160 (сгенерированного tl-кода нет) |
+| Пакетов | 83 | 46 |
+| Размер дерева | 12.00 MiB | 3.2 MiB |
+| Cold build `go build -p 1` | 596.8 с, пик ≈902.6 МиБ | ≈515 с, пик ≈792.6 МиБ |
+| `go test -p 1 ./...` в 2 ГБ | не помещался | зелёный |
+| race | не проверялся | зелёный по одному пакету |
+| Дифференциальные тесты | нет | 200+ свойств + дифференциальный слой |
+| Детерминированные свидетельства | нет | golden-фикстуры + контроль энтропии |
+
+### Что добавлено поверх переноса
+
+- **Crypto agility (4U):** реестры AEAD/KDF/KEM/Hash, магия `GTC1`, отказ от
+  отката без `AllowDowngrade`, vault v3 с ID алгоритмов — примитив заменяем
+  при обнаружении слабости (docs/CRYPTO-AGILITY.md).
+- **Turbo lanes (4Q/4T):** N-линейный движок (до 8 линий), file-DC dialer,
+  замер 64 МиБ: 1 линия 72.4 с против 8 линий 12.1 с (≈6×).
+- **Пост-квантовый KEM (4S):** ML-KEM-768 (circl) + x25519, гибрид через
+  KDF, обе половины обязательны; opt-in, не по умолчанию.
+- **Обфускация (4S):** скрипты garble -literals; честная формулировка — порог
+  для массового автоматического анализа, не «невозможно отреверсить»
+  (docs/SECURITY.md, «Пределы защиты»).
+- **Секреты (4S):** secret.Box (маска+zeroize+mlock), кадровые ключи vault
+  обёрнуты; процесс не защищён от отладчика — фундаментальный предел.
+- **Тесты:** вынесены в ветку tests-archive (restore-tests.sh/strip-tests.sh),
+  CI накладывает архив перед прогоном; схема — из встроенных .tl без
+  сгенерированного кода.

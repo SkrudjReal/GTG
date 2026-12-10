@@ -6,7 +6,12 @@ report() {
   printf 'trace hit: %s\n' "$1"
   fail=1
 }
+
 check_patterns() {
+  if printf '%s\n' "$files" | grep -E '(^|/)(\.garble(\.toml)?|garble\.toml|garble\.cfg|\.gogarble)$' >/tmp/scan-traces.out 2>&1; then
+    report "garble config file (built-in)"
+    sed 's/^/    /' /tmp/scan-traces.out
+  fi
   files=$(git ls-files)
   if [ -z "$files" ]; then
     return 0

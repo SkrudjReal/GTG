@@ -114,3 +114,14 @@ func BuiltinWire() []tl.Declaration {
 	}
 	return decls
 }
+
+// BuiltinSchema is an alias for Builtin kept for compatibility with callers
+// referencing the embedded schema by its older name.
+func BuiltinSchema() *tl.Schema {
+	return Builtin()
+}
+
+// BuiltinDeclarations reports the number of declarations in the embedded schema.
+func BuiltinDeclarations() int {
+	return len(Builtin().Declarations())
+}
