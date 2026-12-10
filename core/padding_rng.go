@@ -30,19 +30,25 @@ func (r *paddingRNG) bytes(dst []byte) error {
 		r.used = 0
 		r.ready = true
 	}
+	r.used += uint64(len(dst))
 	for len(dst) != 0 {
 		if r.position == len(r.block) {
 			r.refill()
 		}
 		n := copy(dst, r.block[r.position:])
 		r.position += n
-		r.used += uint64(n)
 		dst = dst[n:]
 	}
 	return nil
 }
 
 func (r *paddingRNG) uint32() (uint32, error) {
+	if r.ready && r.position <= len(r.block)-4 && r.used <= (1<<20)-4 {
+		v := binary.LittleEndian.Uint32(r.block[r.position:])
+		r.position += 4
+		r.used += 4
+		return v, nil
+	}
 	var out [4]byte
 	if err := r.bytes(out[:]); err != nil {
 		return 0, err

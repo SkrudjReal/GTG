@@ -1,5 +1,7 @@
 package core
 
+import "encoding/binary"
+
 type sha256State struct {
 	h      [8]uint32
 	x      [64]byte
@@ -21,7 +23,7 @@ var sha256Table = [64]uint32{
 }
 
 func (s *sha256State) reset() {
-	s.h = [8]uint32{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}
+	s.h = sha256InitialState()
 	s.nx = 0
 	s.length = 0
 	clear(s.x[:])
@@ -47,7 +49,7 @@ func (s *sha256State) write(p []byte) {
 	}
 }
 
-func (s *sha256State) sum(out *[32]byte) {
+func (s *sha256State) finish() {
 	bits := s.length << 3
 	s.x[s.nx] = 0x80
 	s.nx++
@@ -57,18 +59,21 @@ func (s *sha256State) sum(out *[32]byte) {
 		s.nx = 0
 	}
 	clear(s.x[s.nx:56])
-	for i := 0; i < 8; i++ {
-		s.x[63-i] = byte(bits)
-		bits >>= 8
-	}
+	binary.BigEndian.PutUint64(s.x[56:], bits)
 	s.block(s.x[:])
-	for i, word := range s.h {
-		out[i*4] = byte(word >> 24)
-		out[i*4+1] = byte(word >> 16)
-		out[i*4+2] = byte(word >> 8)
-		out[i*4+3] = byte(word)
-	}
 	clear(s.x[:])
+}
+
+func (s *sha256State) sum(out *[32]byte) {
+	s.finish()
+	sha256StateBytes(out, &s.h)
+}
+
+func (s *sha256State) sumMessageKey(out *[16]byte) {
+	s.finish()
+	for i, word := range s.h[2:6] {
+		binary.BigEndian.PutUint32(out[i*4:], word)
+	}
 }
 
 func (s *sha256State) block(p []byte) {
