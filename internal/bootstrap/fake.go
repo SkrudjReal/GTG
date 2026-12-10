@@ -859,6 +859,7 @@ func (x *FakeServer) send(connection *Connection, session [8]byte, body []byte) 
 	salt := x.salt
 	x.seq++
 	seq := x.seq
+	msgID := x.ids.next(time.Now())
 	x.mu.Unlock()
 	if box == nil {
 		return ErrFake
@@ -866,7 +867,7 @@ func (x *FakeServer) send(connection *Connection, session [8]byte, body []byte) 
 	payload := make([]byte, 32+len(body))
 	copy(payload[:8], salt[:])
 	copy(payload[8:16], session[:])
-	binary.LittleEndian.PutUint64(payload[16:24], x.ids.next(time.Now()))
+	binary.LittleEndian.PutUint64(payload[16:24], msgID)
 	binary.LittleEndian.PutUint32(payload[24:28], seq)
 	binary.LittleEndian.PutUint32(payload[28:32], uint32(len(body)))
 	copy(payload[32:], body)
