@@ -1121,6 +1121,18 @@ force-push, no tags by agent.
   derives flag bits from presence). No tlgen imports remain in runtime.
   Full suite green incl. client e2e. Migration of updates/auth/api/
   runtime complete; live tests L1/L2/L5/L7 next.
+- Stage 4T turbo CORE COMPLETE `turbo/`: FileClient/Dialer interfaces,
+  N-lane Upload/Download (default lanes from size, cap 8), stride claiming
+  (claim/complete queue, survives re-target), streaming SHA-256, progress,
+  retry with backoff, FloodError with MaxFlood cap (ErrFloodWait),
+  MigrateError re-target loop (FILE_MIGRATE), context cancel, lane Close,
+  goleak in every test. Fake transport tests: lossy+slow+duplicate lanes,
+  short read (ErrPart), conflicting duplicate part, flood cap, migrate,
+  cancel — all PASS. REMAINING 4T: Telegram wiring (export/importAuthor-
+  ization file-DC dialer on the runtime client), gtg-live turbo step
+  (--turbo up/down 60-100 MiB, SHA-256 match), "1 vs N lanes" measurement
+  into the report, delete own files; live parts blocked by the dead bot
+  token (docs/LIVE.md) — rerun when a token is available.
 - Stage 4U (crypto agility) COMPLETE `crypto/` package: AEAD/KDF/KEM/Hash
   interfaces + registry (string IDs, algorithm versions, factory register,
   runtime default swap), versioned envelope Header (v3, IDs recorded),
