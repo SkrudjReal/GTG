@@ -35,6 +35,27 @@ func TestMTProtoInPlace(t *testing.T) {
 	}
 }
 
+func TestMTProtoSealInPlacePaddingBounds(t *testing.T) {
+	box, err := NewMTProto(makePattern(256, 155))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Destroy()
+	for _, size := range []int{32, 48, 52, 60, 64, 128} {
+		buf := make([]byte, 24+size, 24+size+1024)
+		for i := 0; i < 512; i++ {
+			sealed, err := box.SealInPlace(buf[:24+size], ClientToServer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pad := len(sealed) - 24 - size
+			if pad < 12 || pad > 256 || len(sealed[24:])&15 != 0 {
+				t.Fatalf("size=%d iter=%d pad=%d out of safe [12..256] range", size, i, pad)
+			}
+		}
+	}
+}
+
 func TestMTProtoInPlaceRejectsUniformly(t *testing.T) {
 	box, err := NewMTProto(makePattern(256, 142))
 	if err != nil {
