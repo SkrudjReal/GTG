@@ -134,15 +134,23 @@ func DocumentRef(id, accessHash int64, fileReference []byte) ([]byte, error) {
 	return tlpack.Encode(location)
 }
 
-func UploadedFileFields(fileID int64, partCount int32, name, mime, checksum string) tl.Dynamic {
+func UploadedFileFields(fileID int64, partCount int32, name, mime string, big bool) tl.Dynamic {
+	file := tl.Dynamic{Name: "inputFile", Fields: map[string]any{
+		"id":           fileID,
+		"parts":        partCount,
+		"name":         name,
+		"md5_checksum": "",
+	}}
+	if big {
+		file = tl.Dynamic{Name: "inputFileBig", Fields: map[string]any{
+			"id":    fileID,
+			"parts": partCount,
+			"name":  name,
+		}}
+	}
 	return tl.Dynamic{Name: "inputMediaUploadedDocument", Fields: map[string]any{
-		"flags": int32(0),
-		"file": tl.Dynamic{Name: "inputFile", Fields: map[string]any{
-			"id":           fileID,
-			"parts":        partCount,
-			"name":         name,
-			"md5_checksum": checksum,
-		}},
+		"flags":     int32(0),
+		"file":      file,
 		"mime_type": mime,
 		"attributes": []any{tl.Dynamic{Name: "documentAttributeFilename", Fields: map[string]any{
 			"file_name": name,

@@ -32,6 +32,8 @@ import (
 	"github.com/i-execute/GTG/runtime"
 	"github.com/i-execute/GTG/session"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/turbo"
+	"github.com/i-execute/GTG/turbo/tgdial"
 	"github.com/i-execute/GTG/updates"
 )
 
@@ -147,6 +149,7 @@ func pause() {
 
 func main() {
 	stepsFlag := flag.String("steps", "L1", "comma separated steps to run")
+	turboFlag := flag.Bool("turbo", false, "run the L14 turbo lanes step")
 	waitOwner := flag.Duration("wait-owner", 300*time.Second, "owner wait window for L3")
 	ownerWait := flag.Duration("owner-wait", 10*time.Minute, "owner wait window for L10")
 	l10Transport := flag.String("l10-transport", "both", "L10 transport: bot, mt or both")
@@ -188,6 +191,9 @@ func main() {
 	want := map[string]bool{}
 	for _, name := range strings.Split(*stepsFlag, ",") {
 		want[strings.ToUpper(strings.TrimSpace(name))] = true
+	}
+	if *turboFlag {
+		want["L14"] = true
 	}
 
 	var bc *botapi.Client
@@ -322,6 +328,9 @@ func main() {
 	if want["L13"] {
 		runL13(context.Background(), rep, bc, live, vaultPath, *mediaDirFlag)
 	}
+	if want["L14"] {
+		runL14(context.Background(), rep, live, vaultPath)
+	}
 
 	fmt.Println("== SUMMARY ==")
 	for _, step := range orderedSteps(want) {
@@ -334,7 +343,7 @@ func main() {
 }
 
 func orderedSteps(want map[string]bool) []string {
-	all := []string{"S1", "U1", "U2", "U2Q", "U2C", "U2R", "X1", "X2", "X3", "W1", "PY1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13"}
+	all := []string{"S1", "U1", "U2", "U2Q", "U2C", "U2R", "X1", "X2", "X3", "W1", "PY1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13", "L14"}
 	result := make([]string, 0, len(all))
 	for _, step := range all {
 		if want[step] {
@@ -5339,4 +5348,143 @@ func runPY1Export(ctx context.Context, rep *report, live bool, userVaultPath, ou
 		return
 	}
 	rep.add(step, "export", pass, fmt.Sprintf("pyrogram string written (user_id=%d, dc=%d, api_id=%d, is_bot=%v, test=%v)", filled.UserID, filled.DCID, filled.APIID, filled.Kind == session.BotAccount, filled.Test), time.Since(start))
+}
+
+func runL14(ctx context.Context, rep *report, live bool, vaultPath string) {
+	config, account, _, _, ok := liveVaultConfig(rep, "L14", vaultPath, live)
+	if !ok {
+		return
+	}
+	apiHash := os.Getenv("GTG_API_HASH")
+	apiID, err := strconv.Atoi(os.Getenv("GTG_API_ID"))
+	if err != nil || apiID <= 0 {
+		rep.add("L14", "config", fail, "GTG_API_ID", 0)
+		return
+	}
+	peer, found := targetPeer(account, rep.chat)
+	if !found {
+		rep.add("L14", "peer", skip, "no peer in vault, run L3 first", 0)
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
+	defer cancel()
+	connection, err := client.Dial(ctx, config)
+	if err != nil {
+		rep.add("L14", "dial", fail, errDetail(err), 0)
+		return
+	}
+	defer connection.Close()
+	endpoints := map[int32]string{}
+	for _, dc := range account.DCs {
+		if dc.Address != "" && dc.Port != 0 {
+			endpoints[dc.ID] = tgdial.Endpoint(dc.Address, dc.Port)
+		}
+	}
+	fileDC := account.DCID
+	if _, ok := endpoints[fileDC]; !ok {
+		rep.add("L14", "dc", fail, "no endpoint for home dc", 0)
+		return
+	}
+	const size = 64 << 20
+	payload := make([]byte, size)
+	if _, err := rand.Read(payload); err != nil {
+		rep.add("L14", "payload", fail, errDetail(err), 0)
+		return
+	}
+	wantSum := sha256.Sum256(payload)
+	sumBefore := hex.EncodeToString(wantSum[:])
+	var fileRaw [8]byte
+	if _, err := rand.Read(fileRaw[:]); err != nil {
+		rep.add("L14", "file-id", fail, errDetail(err), 0)
+		return
+	}
+	fileID := int64(binary.BigEndian.Uint64(fileRaw[:]))
+	if fileID < 0 {
+		fileID = -fileID
+	}
+	partCount := int32((size + turbo.DefaultPartSize - 1) / turbo.DefaultPartSize)
+	dialer := tgdial.New(connection, apiID, []byte(apiHash), endpoints, tgdial.Options{BigFile: true, TotalPart: partCount})
+	start := time.Now()
+	if _, err := turbo.Upload(ctx, dialer, turbo.UploadTarget{DC: fileDC, FileID: fileID, Data: payload}, turbo.Options{Lanes: 1, MaxFlood: 30 * time.Second, MaxRetries: 6}); err != nil {
+		rep.add("L14", "upload-1ln", fail, errDetail(err), time.Since(start))
+		return
+	}
+	single := time.Since(start)
+	rep.add("L14", "upload-1ln", pass, fmt.Sprintf("%d MiB one lane", size>>20), single)
+	start = time.Now()
+	if _, err := turbo.Upload(ctx, dialer, turbo.UploadTarget{DC: fileDC, FileID: fileID, Data: payload}, turbo.Options{Lanes: turbo.MaxLanes, MaxFlood: 30 * time.Second, MaxRetries: 6}); err != nil {
+		rep.add("L14", "upload-Nln", fail, errDetail(err), time.Since(start))
+		return
+	}
+	multi := time.Since(start)
+	rep.add("L14", "upload-Nln", pass, fmt.Sprintf("%d MiB %d lanes", size>>20, turbo.MaxLanes), multi)
+	rep.add("L14", "lanes", pass, fmt.Sprintf("1 lane %v vs %d lanes %v", single.Round(time.Millisecond), turbo.MaxLanes, multi.Round(time.Millisecond)), 0)
+	if rep.msgs >= 20 {
+		rep.add("L14", "send", skip, "message budget reached", 0)
+		return
+	}
+	media := tgdial.UploadedFileFields(fileID, partCount, "gtg-turbo.bin", "application/octet-stream", true)
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		rep.add("L14", "send", fail, errDetail(err), 0)
+		return
+	}
+	start = time.Now()
+	send := tlgen.MethodMessagesSendMedia_0330E77F{
+		FPeer9:      inputPeerUser(peer),
+		FMedia11:    media,
+		FMessage12:  "gtg-turbo lanes",
+		FRandomId13: int64(binary.BigEndian.Uint64(random[:])),
+	}
+	value, err := connection.Call(ctx, send.Request())
+	if err != nil {
+		rep.add("L14", "send", fail, errDetail(err), time.Since(start))
+		return
+	}
+	rep.msgs++
+	message, ok := findNewMessage(value)
+	if !ok {
+		rep.add("L14", "send", fail, "updateNewMessage missing", time.Since(start))
+		return
+	}
+	messageID, _ := dynInt64(message.Fields["id"])
+	mediaValue, ok := dynDynamic(message.Fields["media"])
+	if !ok {
+		rep.add("L14", "send", fail, "media missing", time.Since(start))
+		return
+	}
+	document, ok := dynDynamic(mediaValue.Fields["document"])
+	if !ok {
+		rep.add("L14", "send", fail, "document missing", time.Since(start))
+		return
+	}
+	docID, _ := dynInt64(document.Fields["id"])
+	docAccess, _ := dynInt64(document.Fields["access_hash"])
+	fileReference, _ := document.Fields["file_reference"].([]byte)
+	rep.add("L14", "send", pass, fmt.Sprintf("document %d MiB sent", size>>20), time.Since(start))
+	ref, err := tgdial.DocumentRef(docID, docAccess, fileReference)
+	if err != nil {
+		rep.add("L14", "ref", fail, errDetail(err), 0)
+		return
+	}
+	start = time.Now()
+	got, _, err := turbo.Download(ctx, dialer, turbo.DownloadTarget{DC: fileDC, Ref: ref, Size: size}, turbo.Options{Lanes: turbo.MaxLanes, MaxFlood: 30 * time.Second, MaxRetries: 6})
+	if err != nil {
+		rep.add("L14", "download", fail, errDetail(err), time.Since(start))
+		return
+	}
+	rep.add("L14", "download", pass, fmt.Sprintf("%d MiB %d lanes", size>>20, turbo.MaxLanes), time.Since(start))
+	gotSum := sha256.Sum256(got)
+	if hex.EncodeToString(gotSum[:]) != sumBefore {
+		rep.add("L14", "sha256", fail, "digest mismatch", 0)
+		return
+	}
+	rep.add("L14", "sha256", pass, "match "+sumBefore[:16], 0)
+	if messageID != 0 {
+		if removeErr := deleteMessage(ctx, connection, peer, messageID); removeErr != nil {
+			rep.note("L14 delete skipped: " + errDetail(removeErr))
+		} else {
+			rep.add("L14", "delete", pass, "message deleted", 0)
+		}
+	}
 }
