@@ -32,6 +32,7 @@ type KEM interface {
 	ID() string
 	Version() int
 	PublicKeySize() int
+	PrivateKeySize() int
 	CiphertextSize() int
 	SharedSecretSize() int
 	Encapsulate(publicKey []byte) (ciphertext, sharedSecret []byte, err error)
