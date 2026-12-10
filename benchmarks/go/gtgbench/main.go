@@ -120,7 +120,7 @@ func runBotAPI(baseURL string, cold bool) map[string]any {
 		if msg == nil {
 			return nil
 		}
-		if _, err := bot.Call(ctx, "sendMessage", botapi.Params{"chat_id": msg.Chat.ID, "text": msg.Text}); err != nil {
+		if _, err := bot.Call(ctx, "sendMessage", botapi.Params{"chat_id": msg.Chat.ID, "text": msg.Text.String()}); err != nil {
 			return err
 		}
 		if handled.Add(1) >= 1000 {
@@ -208,7 +208,46 @@ func benchMTProtoCrypto(box *core.MTProto, payloadSize int, iters int) map[strin
 	}
 }
 
-func runMTProto() map[string]any {
+// A nil workspace exercises the allocating API. Both modes perform the same
+// constructor check and decode every payload inside the measured interval.
+type tlWorkspace struct {
+	wire  []byte
+	arena tlpack.Arena
+}
+
+func (w *tlWorkspace) encode(obj *tlpack.Object) []byte {
+	var wire []byte
+	var err error
+	if w == nil {
+		wire, err = tlpack.Encode(obj)
+	} else {
+		wire, err = tlpack.EncodeTo(w.wire[:0], obj)
+		w.wire = wire
+	}
+	if err != nil {
+		panic(err)
+	}
+	return wire
+}
+
+func (w *tlWorkspace) decode(reg *tlpack.Registry, wire []byte, limits tlpack.Limits, want *tlpack.Plan) {
+	var arena *tlpack.Arena
+	if w != nil {
+		arena = &w.arena
+	}
+	obj, unknown, err := tlpack.DecodeWithArena(reg, wire, limits, arena)
+	if err != nil {
+		panic(err)
+	}
+	if unknown != nil || obj.Plan() != want {
+		panic("unexpected TL constructor")
+	}
+	if arena != nil {
+		arena.Reset()
+	}
+}
+
+func runMTProto(reuse bool) map[string]any {
 	authKey := make([]byte, 256)
 	_, _ = rand.Read(authKey)
 	box, err := core.NewMTProto(authKey)
@@ -241,27 +280,30 @@ func runMTProto() map[string]any {
 		panic(err)
 	}
 	limits := tlpack.DefaultLimits()
+	var workspace *tlWorkspace
+	mode := "mtproto"
+	if reuse {
+		mode = "mtproto-reuse"
+		workspace = new(tlWorkspace)
+	}
 	for i := 0; i < 100; i++ {
-		wire, err := tlpack.Encode(sendObj)
-		if err != nil {
-			panic(err)
-		}
-		if _, _, err := tlpack.DecodeWith(reg, wire, limits); err != nil {
-			panic(err)
-		}
+		wire := workspace.encode(sendObj)
+		workspace.decode(reg, wire, limits, sendObj.Plan())
 	}
 	const tlSendN = 50000
+	var beforeSend, afterSend, beforePart, afterPart runtime.MemStats
+	if reuse {
+		runtime.ReadMemStats(&beforeSend)
+	}
 	tTLSend := time.Now()
 	for i := 0; i < tlSendN; i++ {
-		wire, err := tlpack.Encode(sendObj)
-		if err != nil {
-			panic(err)
-		}
-		if _, _, err := tlpack.DecodeWith(reg, wire, limits); err != nil {
-			panic(err)
-		}
+		wire := workspace.encode(sendObj)
+		workspace.decode(reg, wire, limits, sendObj.Plan())
 	}
 	tlSendElapsed := time.Since(tTLSend)
+	if reuse {
+		runtime.ReadMemStats(&afterSend)
+	}
 
 	chunk := make([]byte, 512*1024)
 	_, _ = rand.Read(chunk)
@@ -275,26 +317,26 @@ func runMTProto() map[string]any {
 		panic(err)
 	}
 	const tlPartN = 2000
+	if reuse {
+		// Prime the large destination before measuring steady-state reuse.
+		workspace.decode(reg, workspace.encode(partObj), limits, partObj.Plan())
+		runtime.ReadMemStats(&beforePart)
+	}
 	tTLPart := time.Now()
 	for i := 0; i < tlPartN; i++ {
-		wire, err := tlpack.Encode(partObj)
-		if err != nil {
-			panic(err)
-		}
-		if _, _, err := tlpack.DecodeWith(reg, wire, limits); err != nil {
-			panic(err)
-		}
+		wire := workspace.encode(partObj)
+		workspace.decode(reg, wire, limits, partObj.Plan())
 	}
 	tlPartElapsed := time.Since(tTLPart)
+	if reuse {
+		runtime.ReadMemStats(&afterPart)
+	}
 
 	const pipeN = 20000
 	pipeBuf := make([]byte, 0, 1024)
 	tPipe := time.Now()
 	for i := 0; i < pipeN; i++ {
-		wire, err := tlpack.Encode(sendObj)
-		if err != nil {
-			panic(err)
-		}
+		wire := workspace.encode(sendObj)
 		pkt := pipeBuf[:24+32+len(wire)]
 		binary.LittleEndian.PutUint64(pkt[24+16:24+24], uint64(i+1)<<32)
 		binary.LittleEndian.PutUint32(pkt[24+24:24+28], uint32(2*i+1))
@@ -309,14 +351,13 @@ func runMTProto() map[string]any {
 			panic(err)
 		}
 		bodyLen := binary.LittleEndian.Uint32(plain[28:32])
-		if _, _, err := tlpack.DecodeWith(reg, plain[32:32+bodyLen], limits); err != nil {
-			panic(err)
-		}
+		workspace.decode(reg, plain[32:32+bodyLen], limits, sendObj.Plan())
 	}
 	pipeElapsed := time.Since(tPipe)
 
-	return map[string]any{
+	result := map[string]any{
 		"library":           fmt.Sprintf("GTG (%s %s/%s, core + tlpack)", runtime.Version(), runtime.GOOS, runtime.GOARCH),
+		"mode":              mode,
 		"schema_compile_ms": schemaLoadMs,
 		"crypto_64b":        c64,
 		"crypto_4kib":       c4k,
@@ -329,10 +370,15 @@ func runMTProto() map[string]any {
 		"full_pipeline_us":  float64(pipeElapsed.Nanoseconds()) / float64(pipeN) / 1e3,
 		"peak_rss_mib":      peakRSSMiB(),
 	}
+	if reuse {
+		result["tl_send_allocs_per_op"] = float64(afterSend.Mallocs-beforeSend.Mallocs) / tlSendN
+		result["tl_512kib_allocs_per_op"] = float64(afterPart.Mallocs-beforePart.Mallocs) / tlPartN
+	}
+	return result
 }
 
 func main() {
-	mode := flag.String("mode", "botapi", "botapi | mtproto | cold")
+	mode := flag.String("mode", "botapi", "botapi | mtproto | mtproto-reuse | cold")
 	baseURL := flag.String("url", "", "mock Bot API base URL")
 	flag.Parse()
 
@@ -342,8 +388,8 @@ func main() {
 		out = runBotAPI(*baseURL, false)
 	case "cold":
 		out = runBotAPI(*baseURL, true)
-	case "mtproto":
-		out = runMTProto()
+	case "mtproto", "mtproto-reuse":
+		out = runMTProto(*mode == "mtproto-reuse")
 	default:
 		fmt.Fprintf(os.Stderr, "unknown mode: %s\n", *mode)
 		os.Exit(2)
