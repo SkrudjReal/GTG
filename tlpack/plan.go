@@ -26,13 +26,14 @@ const (
 )
 
 type op struct {
-	kind     opKind
 	name     string
 	typeExpr string
-	slot     int
-	bit      uint8
 	item     *op
+	slot     int
+	flagNext int // Next optional field controlled by this word; zero ends the chain.
 	planIdx  int32
+	kind     opKind
+	bit      uint8
 }
 
 type Plan struct {
@@ -54,6 +55,10 @@ func (p *Plan) FieldIndex(name string) (int, bool) {
 }
 
 func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
+	if len(fields) > 0 {
+		plan.names = make(map[string]int, len(fields))
+		plan.ops = make([]op, 0, len(fields))
+	}
 	flagOrds := make(map[string]int, 2)
 	for _, field := range fields {
 		if _, duplicate := plan.names[field.Name]; duplicate || field.Name == "" || field.Flag < -1 || field.Flag > 31 {
@@ -107,9 +112,16 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
 		next.planIdx = built.planIdx
 		next.typeExpr = built.typeExpr
 		ord := len(plan.ops)
+		if next.slot >= 0 {
+			next.flagNext = plan.ops[next.slot].flagNext
+			plan.ops[next.slot].flagNext = ord
+		}
 		plan.ops = append(plan.ops, next)
 		plan.names[field.Name] = ord
 		if next.slot >= 0 {
+			if plan.groups == nil {
+				plan.groups = make(map[int][]int)
+			}
 			key := next.slot<<8 | int(next.bit)
 			plan.groups[key] = append(plan.groups[key], ord)
 		}
@@ -184,4 +196,26 @@ func parseTypeCore(reg *Registry, typeExpr string) (op, error) {
 		plan = reg.plans[solo]
 	}
 	return op{kind: opBare, planIdx: plan.index, slot: -1}, nil
+}
+
+func (item *op) acceptsBoxed(plan *Plan) bool {
+	if strings.HasPrefix(item.typeExpr, "!") {
+		return true // Generic query binding is checked when building/resolving the method.
+	}
+	return item.typeExpr == "Object" || item.typeExpr == "X" || !plan.Function && plan.Result == item.typeExpr
+}
+
+// A shared bit must agree for every member, including flag-only true fields.
+func (obj *Object) flagWord(slot int) (uint32, bool) {
+	var present, absent uint32
+	for ord := obj.plan.ops[slot].flagNext; ord != 0; ord = obj.plan.ops[ord].flagNext {
+		op := &obj.plan.ops[ord]
+		mask := uint32(1) << op.bit
+		if obj.values[ord].kind == KindInvalid {
+			absent |= mask
+		} else {
+			present |= mask
+		}
+	}
+	return present, present&absent == 0
 }

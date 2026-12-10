@@ -30,6 +30,8 @@ func (l Limits) normalized() (Limits, bool) {
 	return l, true
 }
 
+// Arena reuses storage for decoded objects and lists. Its zero value is ready
+// for use by a single goroutine. Reset invalidates all results in the arena.
 type Arena struct {
 	objects []*Object
 	lists   [][]Value
@@ -41,11 +43,22 @@ func (a *Arena) Reset() {
 	if a == nil {
 		return
 	}
+	// Drop borrowed input and schema references while keeping the value arrays.
+	for _, obj := range a.objects[:a.objN] {
+		clear(obj.values)
+		obj.plan = nil
+	}
+	for _, list := range a.lists[:a.listN] {
+		clear(list)
+	}
 	a.objN = 0
 	a.listN = 0
 }
 
 func (a *Arena) object(plan *Plan, size int) *Object {
+	if a == nil {
+		return NewObject(plan)
+	}
 	if a.objN == len(a.objects) {
 		a.objects = append(a.objects, &Object{})
 	}
@@ -56,9 +69,6 @@ func (a *Arena) object(plan *Plan, size int) *Object {
 		obj.values = make([]Value, size)
 	} else {
 		obj.values = obj.values[:size]
-		for index := range obj.values {
-			obj.values[index] = Value{}
-		}
 	}
 	return obj
 }
@@ -66,6 +76,9 @@ func (a *Arena) object(plan *Plan, size int) *Object {
 func (a *Arena) list(size int) []Value {
 	if size == 0 {
 		return nil
+	}
+	if a == nil {
+		return make([]Value, size)
 	}
 	if a.listN == len(a.lists) {
 		a.lists = append(a.lists, nil)
@@ -76,9 +89,6 @@ func (a *Arena) list(size int) []Value {
 		list = make([]Value, size)
 	} else {
 		list = list[:size]
-		for index := range list {
-			list[index] = Value{}
-		}
 	}
 	a.lists[a.listN-1] = list
 	return list
@@ -92,7 +102,6 @@ type decoder struct {
 	reg    *Registry
 	arena  *Arena
 	root   []byte
-	path   []string
 }
 
 func Decode(data []byte, limits Limits) (*Object, *Unknown, error) {
@@ -100,6 +109,13 @@ func Decode(data []byte, limits Limits) (*Object, *Unknown, error) {
 }
 
 func DecodeWith(reg *Registry, data []byte, limits Limits) (*Object, *Unknown, error) {
+	return DecodeWithArena(reg, data, limits, nil)
+}
+
+// DecodeWithArena appends object storage to arena until the caller calls Reset.
+// Strings and bytes borrow data. Keep data immutable while using the result.
+// A nil arena gives the same lifetime as DecodeWith.
+func DecodeWithArena(reg *Registry, data []byte, limits Limits, arena *Arena) (*Object, *Unknown, error) {
 	if reg == nil {
 		return nil, nil, ErrRegistry
 	}
@@ -107,7 +123,7 @@ func DecodeWith(reg *Registry, data []byte, limits Limits) (*Object, *Unknown, e
 	if !ok || len(data) > limits.MaxInput {
 		return nil, nil, ErrLimit
 	}
-	in := decoder{data: data, limits: limits, reg: reg, arena: &Arena{}, root: data}
+	in := decoder{data: data, limits: limits, reg: reg, arena: arena, root: data}
 	constructor, err := in.readU32()
 	if err != nil {
 		return nil, nil, err
@@ -142,9 +158,6 @@ func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, aren
 	if !ok || len(data) > limits.MaxInput {
 		return ErrLimit
 	}
-	if arena == nil {
-		arena = &Arena{}
-	}
 	in := decoder{data: data, limits: limits, reg: reg, arena: arena, root: data}
 	constructor, err := in.readU32()
 	if err != nil {
@@ -163,6 +176,7 @@ func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, aren
 		}
 	}
 	obj.plan = plan
+	in.depth = 1 // The caller supplies storage for the root object.
 	if err := in.decodeFields(obj); err != nil {
 		return err
 	}
@@ -196,7 +210,7 @@ func (d *decoder) readFixed(size int) ([]byte, error) {
 	if d.remaining() < size {
 		return nil, ErrCodec
 	}
-	value := d.data[d.pos : d.pos+size]
+	value := d.data[d.pos : d.pos+size : d.pos+size]
 	d.pos += size
 	return value, nil
 }
@@ -225,7 +239,7 @@ func (d *decoder) readBytes() ([]byte, error) {
 	if d.remaining() < length {
 		return nil, ErrCodec
 	}
-	value := d.data[d.pos : d.pos+length]
+	value := d.data[d.pos : d.pos+length : d.pos+length]
 	d.pos += length
 	padding := (4 - (length+header)&3) & 3
 	if d.remaining() < padding {
@@ -272,10 +286,11 @@ func (d *decoder) decodeFields(obj *Object) error {
 				continue
 			}
 		}
-		d.path = append(d.path, next.name)
 		value, err := d.decodeValue(next)
-		d.path = d.path[:len(d.path)-1]
 		if err != nil {
+			if unknown, ok := err.(*UnknownError); ok {
+				unknown.Path[d.depth-1] = next.name
+			}
 			return err
 		}
 		obj.values[ord] = value
@@ -342,7 +357,10 @@ func (d *decoder) decodeValue(item *op) (Value, error) {
 		}
 		plan, known := d.reg.Plan(constructor)
 		if !known {
-			return Value{}, &UnknownError{ID: constructor, Path: append([]string(nil), d.path...), Raw: bounded(d.root)}
+			return Value{}, &UnknownError{ID: constructor, Path: make([]string, d.depth), Raw: bounded(d.root)}
+		}
+		if !item.acceptsBoxed(plan) {
+			return Value{}, ErrCodec
 		}
 		obj, err := d.decodeObject(plan)
 		if err != nil {
@@ -388,10 +406,11 @@ func (d *decoder) decodeList(item *op) (Value, error) {
 	}
 	list := d.arena.list(int(count))
 	for index := range list {
-		d.path = append(d.path, strconv.Itoa(index))
 		value, err := d.decodeValue(item)
-		d.path = d.path[:len(d.path)-1]
 		if err != nil {
+			if unknown, ok := err.(*UnknownError); ok {
+				unknown.Path[d.depth-1] = strconv.Itoa(index)
+			}
 			return Value{}, err
 		}
 		list[index] = value

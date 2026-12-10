@@ -67,17 +67,13 @@ func (r *Registry) Build(name string, fields map[string]Value) (*Object, error) 
 
 func validateFlagGroups(obj *Object) error {
 	for _, members := range obj.plan.groups {
-		anySet := false
-		allSet := true
-		for _, ord := range members {
-			if obj.values[ord].kind != KindInvalid {
-				anySet = true
-			} else {
-				allSet = false
+		if len(members) > 1 {
+			present := obj.values[members[0]].kind != KindInvalid
+			for _, ord := range members[1:] {
+				if (obj.values[ord].kind != KindInvalid) != present {
+					return fmt.Errorf("incomplete shared flag group")
+				}
 			}
-		}
-		if anySet && !allSet {
-			return fmt.Errorf("incomplete shared flag group")
 		}
 	}
 	return nil
@@ -177,7 +173,6 @@ func (r *Registry) BuildAny(name string, params map[string]any) (*Object, error)
 		reg:      r,
 		limits:   DefaultLimits(),
 		seenMaps: make(map[uintptr]struct{}),
-		seenObjs: make(map[*Object]struct{}),
 	}
 	return b.buildPlan(plan, params, 0)
 }
@@ -187,7 +182,7 @@ type anyBuilder struct {
 	limits   Limits
 	nodes    int
 	seenMaps map[uintptr]struct{}
-	seenObjs map[*Object]struct{}
+	seenObjs objectPath
 }
 
 func (b *anyBuilder) stepNode() error {
@@ -198,21 +193,6 @@ func (b *anyBuilder) stepNode() error {
 	return nil
 }
 
-func (b *anyBuilder) enterMap(m map[string]any) (func(), error) {
-	if m == nil {
-		return func() {}, nil
-	}
-	ptr := reflect.ValueOf(m).Pointer()
-	if ptr == 0 {
-		return func() {}, nil
-	}
-	if _, active := b.seenMaps[ptr]; active {
-		return nil, ErrLimit
-	}
-	b.seenMaps[ptr] = struct{}{}
-	return func() { delete(b.seenMaps, ptr) }, nil
-}
-
 func (b *anyBuilder) checkObjectCycle(obj *Object, depth int) error {
 	if obj == nil {
 		return nil
@@ -220,11 +200,10 @@ func (b *anyBuilder) checkObjectCycle(obj *Object, depth int) error {
 	if depth >= b.limits.MaxDepth {
 		return ErrLimit
 	}
-	if _, active := b.seenObjs[obj]; active {
+	if !b.seenObjs.push(obj) {
 		return ErrLimit
 	}
-	b.seenObjs[obj] = struct{}{}
-	defer delete(b.seenObjs, obj)
+	defer b.seenObjs.pop(obj)
 	for i := range obj.values {
 		if err := b.checkValueCycle(obj.values[i], depth+1); err != nil {
 			return err
@@ -260,11 +239,14 @@ func (b *anyBuilder) buildPlan(plan *Plan, params map[string]any, depth int) (*O
 	if err := b.stepNode(); err != nil {
 		return nil, err
 	}
-	leave, err := b.enterMap(params)
-	if err != nil {
-		return nil, err
+	if params != nil {
+		ptr := reflect.ValueOf(params).Pointer()
+		if _, active := b.seenMaps[ptr]; active {
+			return nil, ErrLimit
+		}
+		b.seenMaps[ptr] = struct{}{}
+		defer delete(b.seenMaps, ptr)
 	}
-	defer leave()
 
 	for key := range params {
 		if key == "_" {
@@ -650,4 +632,41 @@ func coerceFixedBytes(raw any, size int) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("want %d fixed bytes, got %T", size, raw)
+}
+
+// objectPath tracks active ancestors only, allowing the same object in siblings.
+type objectPath struct {
+	stack [16]*Object
+	n     int
+	deep  map[*Object]struct{}
+}
+
+func (p *objectPath) push(obj *Object) bool {
+	for _, parent := range p.stack[:min(p.n, len(p.stack))] {
+		if parent == obj {
+			return false
+		}
+	}
+	if p.n < len(p.stack) {
+		p.stack[p.n] = obj
+	} else {
+		if _, exists := p.deep[obj]; exists {
+			return false
+		}
+		if p.deep == nil {
+			p.deep = make(map[*Object]struct{})
+		}
+		p.deep[obj] = struct{}{}
+	}
+	p.n++
+	return true
+}
+
+func (p *objectPath) pop(obj *Object) {
+	p.n--
+	if p.n < len(p.stack) {
+		p.stack[p.n] = nil
+	} else {
+		delete(p.deep, obj)
+	}
 }

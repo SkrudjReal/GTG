@@ -26,6 +26,7 @@ var (
 	builtinSchema   *tl.Schema
 	builtinRegistry *tlpack.Registry
 	builtinLayer    int
+	builtinCount    int
 	builtinSHA256   string
 	builtinErr      error
 )
@@ -61,7 +62,7 @@ func initBuiltin() {
 			builtinErr = fmt.Errorf("%w: builtin build: %v", ErrValidate, err)
 			return
 		}
-		reg, err := tlpack.Compile(built.Declarations())
+		reg, err := tlpack.Compile(all)
 		if err != nil {
 			builtinErr = fmt.Errorf("%w: builtin compile: %v", ErrValidate, err)
 			return
@@ -71,6 +72,7 @@ func initBuiltin() {
 		h.Write(builtinMTProtoTL)
 		h.Write(builtinWireTL)
 		builtinSHA256 = hex.EncodeToString(h.Sum(nil))
+		builtinCount = len(all)
 		builtinSchema = built
 		builtinRegistry = reg
 		builtinLayer = layer
@@ -123,5 +125,6 @@ func BuiltinSchema() *tl.Schema {
 
 // BuiltinDeclarations reports the number of declarations in the embedded schema.
 func BuiltinDeclarations() int {
-	return len(Builtin().Declarations())
+	initBuiltin()
+	return builtinCount
 }

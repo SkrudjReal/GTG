@@ -23,37 +23,35 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 		return nil, ErrSchema
 	}
 	decls := input
+	var reg *Registry
 	for {
-		reg := buildRegistry(decls)
+		reg = buildRegistry(decls)
 		if reg == nil {
 			return nil, ErrSchema
 		}
-		kept := make([]tl.Declaration, 0, len(decls))
-		changed := false
-		for _, decl := range decls {
+		var kept []tl.Declaration
+		for i, decl := range decls {
 			if declResolvable(reg, decl) {
-				kept = append(kept, decl)
-			} else {
-				// Transport-only constructors may use manually decoded envelopes,
-				// but accepting a schema must never silently remove an API method.
-				if decl.Function {
-					return nil, ErrSchema
+				if kept != nil {
+					kept = append(kept, decl)
 				}
-				changed = true
+				continue
+			}
+			if decl.Function {
+				return nil, ErrSchema
+			}
+			if kept == nil {
+				kept = make([]tl.Declaration, i, len(decls))
+				copy(kept, decls[:i])
 			}
 		}
-		if !changed {
-			decls = kept
+		if kept == nil {
 			break
 		}
 		if len(kept) == 0 {
 			return nil, ErrSchema
 		}
 		decls = kept
-	}
-	reg := buildRegistry(decls)
-	if reg == nil {
-		return nil, ErrSchema
 	}
 	for index := range reg.plans {
 		if err := compileFields(reg, reg.plans[index], decls[index].Fields); err != nil {
@@ -71,6 +69,7 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 
 func buildRegistry(decls []tl.Declaration) *Registry {
 	reg := &Registry{
+		plans:      make([]*Plan, 0, len(decls)),
 		byCtor:     make(map[uint32]*Plan, len(decls)),
 		byName:     make(map[string]*Plan, len(decls)),
 		resultSolo: make(map[string]int32),
@@ -90,8 +89,6 @@ func buildRegistry(decls []tl.Declaration) *Registry {
 			Constructor: decl.Constructor,
 			Result:      decl.Result,
 			Function:    decl.Function,
-			names:       make(map[string]int, len(decl.Fields)),
-			groups:      make(map[int][]int),
 		}
 		plan.index = int32(index)
 		reg.plans = append(reg.plans, plan)

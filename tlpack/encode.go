@@ -1,74 +1,118 @@
 package tlpack
 
 import (
+	"encoding/binary"
 	"math"
-	"strings"
 )
 
 func Encode(obj *Object) ([]byte, error) {
-	return EncodeInto(nil, obj)
+	return EncodeTo(nil, obj)
+}
+
+// EncodedSize validates obj and returns its boxed wire size without copying payloads.
+func EncodedSize(obj *Object) (int, error) {
+	var out encoder
+	if err := out.object(obj); err != nil {
+		return 0, err
+	}
+	return out.size, nil
 }
 
 func EncodeInto(buf []byte, obj *Object) ([]byte, error) {
-	if obj == nil || obj.plan == nil {
-		return nil, ErrCodec
-	}
-	out := encoder{data: buf, start: len(buf)}
+	return EncodeTo(buf, obj)
+}
+
+// EncodeTo appends a boxed object to dst. The writable suffix of dst must
+// not overlap any input fields. On error the prefix is preserved and any
+// partially written bytes are cleared.
+func EncodeTo(dst []byte, obj *Object) ([]byte, error) {
+	out := encoder{data: dst}
 	if err := out.object(obj); err != nil {
-		clear(out.data[out.start:])
+		clear(out.data[len(dst):])
+		return nil, err
+	}
+	if len(out.data)-len(dst) == out.size {
+		return out.data, nil
+	}
+	// The first pass measured the complete object after filling the available
+	// space. Allocate once, including large byte fields and their alignment.
+	clear(out.data[len(dst):])
+	if out.size > int(^uint(0)>>1)-len(dst) {
+		return nil, ErrLimit
+	}
+	buf := make([]byte, len(dst), len(dst)+out.size)
+	copy(buf, dst)
+	out = encoder{data: buf}
+	if err := out.object(obj); err != nil {
+		clear(out.data[len(dst):])
 		return nil, err
 	}
 	return out.data, nil
 }
 
 type encoder struct {
-	data         []byte
-	start, depth int
-	err          error
+	data        []byte
+	size, depth int
+	measuring   bool
+	objects     objectPath
+	err         error
 }
 
-func (e *encoder) u32(value uint32) {
-	var raw [4]byte
-	raw[0] = byte(value)
-	raw[1] = byte(value >> 8)
-	raw[2] = byte(value >> 16)
-	raw[3] = byte(value >> 24)
-	e.fixed(raw[:])
-}
-
-func (e *encoder) u64(value uint64) {
-	var raw [8]byte
-	for index := range raw {
-		raw[index] = byte(value >> (8 * index))
+// Once a reservation exceeds capacity, count the remaining bytes without
+// writing. size is relative to the constructor, even after an odd-size prefix.
+func (e *encoder) reserve(n int) []byte {
+	if e.err != nil || n > DefaultLimits().MaxInput-e.size {
+		e.err = ErrLimit
+		return nil
 	}
-	e.fixed(raw[:])
+	e.size += n
+	if e.measuring || n > cap(e.data)-len(e.data) {
+		e.measuring = true
+		return nil
+	}
+	start := len(e.data)
+	e.data = e.data[:start+n]
+	return e.data[start:]
 }
 
-func (e *encoder) fixed(value []byte) {
-	if e.err != nil {
-		return
+func (e *encoder) u32(v uint32) {
+	if out := e.reserve(4); out != nil {
+		binary.LittleEndian.PutUint32(out, v)
 	}
-	if len(value) > DefaultLimits().MaxInput-(len(e.data)-e.start) {
+}
+
+func (e *encoder) u64(v uint64) {
+	if out := e.reserve(8); out != nil {
+		binary.LittleEndian.PutUint64(out, v)
+	}
+}
+
+func (e *encoder) fixed(v []byte) {
+	copy(e.reserve(len(v)), v)
+}
+
+func (e *encoder) bytes(v []byte) {
+	n := len(v)
+	if n > 0xffffff {
 		e.err = ErrLimit
 		return
 	}
-	e.data = append(e.data, value...)
-}
-
-func (e *encoder) bytes(value []byte) {
-	if len(value) > 0xffffff {
-		e.err = ErrLimit
+	header := 1
+	if n >= 254 {
+		header = 4
+	}
+	padding := -(e.size + header + n) & 3
+	out := e.reserve(header + n + padding)
+	if out == nil {
 		return
 	}
-	if len(value) < 254 {
-		e.fixed([]byte{byte(len(value))})
+	if header == 1 {
+		out[0] = byte(n)
 	} else {
-		e.fixed([]byte{254, byte(len(value)), byte(len(value) >> 8), byte(len(value) >> 16)})
+		binary.LittleEndian.PutUint32(out, uint32(n)<<8|254)
 	}
-	e.fixed(value)
-	for e.err == nil && (len(e.data)-e.start)&3 != 0 {
-		e.fixed([]byte{0})
-	}
+	copy(out[header:], v)
+	clear(out[header+n:])
 }
 
 func (e *encoder) object(obj *Object) error {
@@ -86,35 +130,22 @@ func (e *encoder) fields(obj *Object) error {
 	if e.depth >= DefaultLimits().MaxDepth {
 		return ErrLimit
 	}
+	if !e.objects.push(obj) {
+		return ErrLimit
+	}
+	defer e.objects.pop(obj)
 	e.depth++
 	defer func() { e.depth-- }()
 	plan := obj.plan
-	words := make(map[int]uint32, 2)
-	for key, members := range plan.groups {
-		slot := key >> 8
-		bit := uint(key & 0xff)
-		any := false
-		all := true
-		for _, ord := range members {
-			present := obj.values[ord].kind != KindInvalid
-			if present {
-				any = true
-			} else {
-				all = false
-			}
-		}
-		if any && !all {
-			return ErrCodec
-		}
-		if all {
-			words[slot] |= 1 << bit
-		}
-	}
 	for ord := range plan.ops {
 		next := &plan.ops[ord]
 		switch next.kind {
 		case opFlags:
-			e.u32(words[ord])
+			word, ok := obj.flagWord(ord)
+			if !ok {
+				return ErrCodec
+			}
+			e.u32(word)
 			continue
 		case opTrue:
 			value := obj.values[ord]
@@ -123,7 +154,7 @@ func (e *encoder) fields(obj *Object) error {
 			}
 			continue
 		}
-		if next.slot >= 0 && words[next.slot]&(1<<next.bit) == 0 {
+		if next.slot >= 0 && obj.values[ord].kind == KindInvalid {
 			continue
 		}
 		if err := e.value(next, obj.values[ord]); err != nil {
@@ -197,10 +228,8 @@ func (e *encoder) value(item *op, value Value) error {
 		if value.obj == nil || value.obj.plan == nil {
 			return ErrCodec
 		}
-		if item.typeExpr != "Object" && item.typeExpr != "X" && !strings.HasPrefix(item.typeExpr, "!") {
-			if value.obj.plan.Function || value.obj.plan.Result != item.typeExpr {
-				return ErrCodec
-			}
+		if !item.acceptsBoxed(value.obj.plan) {
+			return ErrCodec
 		}
 		return e.object(value.obj)
 	case opBare:

@@ -21,12 +21,12 @@ const (
 
 type Value struct {
 	kind     Kind
+	borrowed bool
 	i        int64
 	f        float64
 	b        []byte
 	obj      *Object
 	list     []Value
-	borrowed bool
 }
 
 func VInt32(value int32) Value {

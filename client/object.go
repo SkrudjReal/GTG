@@ -3,11 +3,35 @@ package client
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/i-execute/GTG/internal/bootstrap"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/tlpack"
 )
+
+// Each in-flight request has exclusive scratch until Exchange returns.
+type requestBuffer []byte
+
+var requestBuffers = sync.Pool{New: func() any { return new(requestBuffer) }}
+
+func (b *requestBuffer) encode(obj *tlpack.Object) ([]byte, error) {
+	clear(*b) // A schema retry may encode a shorter request.
+	wire, err := tlpack.EncodeTo((*b)[:0], obj)
+	if err == nil {
+		*b = wire
+	}
+	return wire, err
+}
+
+func (b *requestBuffer) release() {
+	clear(*b)
+	// Keep ordinary file parts reusable. Larger one-off RPCs bypass the pool.
+	if cap(*b) <= 1<<20 {
+		*b = (*b)[:0]
+		requestBuffers.Put(b)
+	}
+}
 
 type ObjectResult struct {
 	scalar    *tlpack.Value
@@ -141,7 +165,7 @@ func buildObject(reg *tlpack.Registry, name string, fields map[string]tlpack.Val
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrParam, err)
 	}
-	if _, err := tlpack.Encode(obj); err != nil {
+	if _, err := tlpack.EncodedSize(obj); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrParam, plan.Name, err)
 	}
 	return obj, nil
@@ -159,7 +183,7 @@ func buildAnyObject(reg *tlpack.Registry, name string, params Params) (*tlpack.O
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrParam, err)
 	}
-	if _, err := tlpack.Encode(obj); err != nil {
+	if _, err := tlpack.EncodedSize(obj); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrParam, plan.Name, err)
 	}
 	return obj, nil
@@ -182,11 +206,12 @@ func (x *Client) CallObject(ctx context.Context, req *tlpack.Object) (*ObjectRes
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrParam, req.Plan().Name, err)
 	}
-	request, err := tlpack.Encode(req)
+	buf := requestBuffers.Get().(*requestBuffer)
+	defer buf.release()
+	request, err := buf.encode(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrParam, req.Plan().Name, err)
 	}
-	defer clear(request)
 	release, err := x.lockSession(ctx, true)
 	if err != nil {
 		return nil, err
@@ -211,11 +236,12 @@ func (x *Client) InvokeObject(ctx context.Context, name string, fields map[strin
 	}
 	defer finish()
 	snap := x.ActiveSnapshot()
-	request, resultType, err := objectRequest(snap.Registry, name, fields)
+	buf := requestBuffers.Get().(*requestBuffer)
+	defer buf.release()
+	request, resultType, err := objectRequest(buf, snap.Registry, name, fields)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { clear(request) }()
 	release, err := x.lockSession(ctx, true)
 	if err != nil {
 		return nil, err
@@ -223,9 +249,8 @@ func (x *Client) InvokeObject(ctx context.Context, name string, fields map[strin
 	if current := x.ActiveSnapshot(); current.Epoch != snap.Epoch {
 		// Schema adoption may have completed while this request awaited a slot.
 		// Revalidate before transmitting and decode with the same held snapshot.
-		clear(request)
 		snap = current
-		request, resultType, err = objectRequest(snap.Registry, name, fields)
+		request, resultType, err = objectRequest(buf, snap.Registry, name, fields)
 		if err != nil {
 			release()
 			return nil, err
@@ -252,19 +277,19 @@ func (x *Client) InvokeAny(ctx context.Context, name string, params Params) (*Ob
 	}
 	defer finish()
 	snap := x.ActiveSnapshot()
-	request, resultType, err := anyObjectRequest(snap.Registry, name, params)
+	buf := requestBuffers.Get().(*requestBuffer)
+	defer buf.release()
+	request, resultType, err := anyObjectRequest(buf, snap.Registry, name, params)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { clear(request) }()
 	release, err := x.lockSession(ctx, true)
 	if err != nil {
 		return nil, err
 	}
 	if current := x.ActiveSnapshot(); current.Epoch != snap.Epoch {
-		clear(request)
 		snap = current
-		request, resultType, err = anyObjectRequest(snap.Registry, name, params)
+		request, resultType, err = anyObjectRequest(buf, snap.Registry, name, params)
 		if err != nil {
 			release()
 			return nil, err
@@ -300,15 +325,16 @@ func (x *Client) callObjectLocked(ctx context.Context, reg *tlpack.Registry, req
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %s: %v", ErrParam, req.Plan().Name, err)
 	}
-	request, err := tlpack.Encode(req)
+	buf := requestBuffers.Get().(*requestBuffer)
+	defer buf.release()
+	request, err := buf.encode(req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %s: %v", ErrParam, req.Plan().Name, err)
 	}
-	defer clear(request)
 	return x.exchangeObjectLocked(ctx, reg, request, resultType)
 }
 
-func objectRequest(reg *tlpack.Registry, name string, fields map[string]tlpack.Value) ([]byte, string, error) {
+func objectRequest(buf *requestBuffer, reg *tlpack.Registry, name string, fields map[string]tlpack.Value) ([]byte, string, error) {
 	if reg == nil {
 		return nil, "", ErrRPC
 	}
@@ -324,14 +350,14 @@ func objectRequest(reg *tlpack.Registry, name string, fields map[string]tlpack.V
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s: %v", ErrParam, name, err)
 	}
-	request, err := tlpack.Encode(obj)
+	request, err := buf.encode(obj)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s: %v", ErrParam, name, err)
 	}
 	return request, resultType, nil
 }
 
-func anyObjectRequest(reg *tlpack.Registry, name string, params Params) ([]byte, string, error) {
+func anyObjectRequest(buf *requestBuffer, reg *tlpack.Registry, name string, params Params) ([]byte, string, error) {
 	if reg == nil {
 		return nil, "", ErrRPC
 	}
@@ -347,7 +373,7 @@ func anyObjectRequest(reg *tlpack.Registry, name string, params Params) ([]byte,
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s: %v", ErrParam, name, err)
 	}
-	request, err := tlpack.Encode(obj)
+	request, err := buf.encode(obj)
 	if err != nil {
 		return nil, "", fmt.Errorf("%w: %s: %v", ErrParam, name, err)
 	}
@@ -372,17 +398,31 @@ func (x *Client) decodeObjectResult(data []byte, reg *tlpack.Registry, resultExp
 		defer clear(scratch)
 		data = plain
 	}
-	// RPC errors replace any declared result, including Vector<T>.
-	if plan, ok := reg.PlanByName("rpc_error"); ok && len(data) >= 4 && binaryLittle(data[:4]) == plan.Constructor {
-		resultExpr = plan.Result
-	}
-	// Retain one owned wire copy. All borrowed fields then refer to this stable
-	// buffer instead of the transport's cleared message. This avoids cloning
-	// every object/list/field in a second traversal of the decoded tree.
 	limits := tlpack.DefaultLimits()
 	if len(data) > limits.MaxInput {
 		return nil, true, fmt.Errorf("%w: %w", ErrRPC, tlpack.ErrLimit)
 	}
+	// The error text is converted to an owned string before the wire expires.
+	if plan, ok := reg.PlanByName("rpc_error"); ok && len(data) >= 4 && binaryLittle(data[:4]) == plan.Constructor {
+		resultExpr = plan.Result
+		if resultExpr == "RpcError" {
+			arena := rpcErrorArenas.Get().(*tlpack.Arena)
+			obj, _, err := tlpack.DecodeWithArena(reg, data, limits, arena)
+			if err != nil {
+				return nil, true, fmt.Errorf("%w: cannot decode %q: %v", ErrRPC, resultExpr, err)
+			}
+			code, message, ok := rpcErrorFields(obj)
+			if !ok {
+				return nil, true, fmt.Errorf("%w: rpc_error did not decode (expect %q)", ErrRPC, resultExpr)
+			}
+			if obj.Len() == 2 {
+				arena.Reset()
+				rpcErrorArenas.Put(arena)
+			}
+			return nil, true, parseRPCError(int(code), message)
+		}
+	}
+	// Returned values borrow this owned wire copy for their entire lifetime.
 	owned := append([]byte(nil), data...)
 	value, unknown, err := tlpack.DecodeResult(reg, owned, limits, resultExpr)
 	if err != nil {
@@ -400,14 +440,21 @@ func (x *Client) decodeObjectResult(data []byte, reg *tlpack.Registry, resultExp
 		return &ObjectResult{scalar: &scalar}, true, nil
 	}
 	if plan := obj.Plan(); plan != nil && plan.Name == "rpc_error" {
-		code, codeOK := obj.Field("error_code")
-		message, messageOK := obj.Field("error_message")
-		number, numberOK := code.Int32()
-		text, textOK := message.String()
-		if !codeOK || !messageOK || !numberOK || !textOK {
+		number, text, ok := rpcErrorFields(obj)
+		if !ok {
 			return nil, true, fmt.Errorf("%w: rpc_error did not decode (expect %q)", ErrRPC, resultExpr)
 		}
 		return nil, true, parseRPCError(int(number), text)
 	}
 	return &ObjectResult{object: obj}, true, nil
+}
+
+var rpcErrorArenas = sync.Pool{New: func() any { return new(tlpack.Arena) }}
+
+func rpcErrorFields(obj *tlpack.Object) (int32, string, bool) {
+	code, _ := obj.Field("error_code")
+	message, _ := obj.Field("error_message")
+	n, codeOK := code.Int32()
+	text, messageOK := message.String()
+	return n, text, codeOK && messageOK
 }

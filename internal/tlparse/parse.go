@@ -3,8 +3,10 @@ package tlparse
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/i-execute/GTG/tl"
 )
@@ -12,15 +14,18 @@ import (
 var ErrParse = errors.New("gtg: invalid TL schema source")
 
 func Parse(source []byte) ([]tl.Declaration, error) {
-	lines := strings.Split(string(source), "\n")
+	text := string(source)
 	function := false
-	result := make([]tl.Declaration, 0, len(lines))
-	for lineNumber, line := range lines {
+	result := make([]tl.Declaration, 0, min(4096, strings.Count(text, ";\n")+1))
+	for lineNumber := 1; text != ""; lineNumber++ {
+		var line string
+		line, text, _ = strings.Cut(text, "\n")
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "//") {
 			continue
 		}
-		line = strings.TrimSpace(strings.SplitN(line, "//", 2)[0])
+		line, _, _ = strings.Cut(line, "//")
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -35,13 +40,16 @@ func Parse(source []byte) ([]tl.Declaration, error) {
 		if !strings.HasSuffix(line, ";") || !strings.Contains(line, "=") {
 			continue
 		}
-		words := strings.Fields(line)
-		if len(words) == 0 || !strings.Contains(words[0], "#") {
+		head := line
+		if space := strings.IndexFunc(line, unicode.IsSpace); space >= 0 {
+			head = line[:space]
+		}
+		if !strings.Contains(head, "#") {
 			continue
 		}
 		declaration, err := parseLine(strings.TrimSuffix(line, ";"), function)
 		if err != nil {
-			return nil, fmt.Errorf("%w at line %d", err, lineNumber+1)
+			return nil, fmt.Errorf("%w at line %d", err, lineNumber)
 		}
 		result = append(result, declaration)
 	}
@@ -53,7 +61,7 @@ func Parse(source []byte) ([]tl.Declaration, error) {
 
 func deduplicate(input []tl.Declaration) []tl.Declaration {
 	indexes := make(map[uint32]int, len(input))
-	result := make([]tl.Declaration, 0, len(input))
+	result := input[:0]
 	for _, declaration := range input {
 		index, exists := indexes[declaration.Constructor]
 		if !exists {
@@ -66,29 +74,33 @@ func deduplicate(input []tl.Declaration) []tl.Declaration {
 			result[index] = declaration
 		}
 	}
+	clear(input[len(result):])
+	if len(result) < cap(result)/2 {
+		return slices.Clone(result)
+	}
 	return result
 }
 
 func parseLine(line string, function bool) (tl.Declaration, error) {
 	var result tl.Declaration
-	pieces := strings.SplitN(line, "=", 2)
-	if len(pieces) != 2 {
+	lhs, rhs, ok := strings.Cut(line, "=")
+	if !ok {
 		return result, ErrParse
 	}
-	left := strings.Fields(strings.TrimSpace(pieces[0]))
-	resultName := strings.TrimSpace(pieces[1])
+	left := strings.Fields(lhs)
+	resultName := strings.TrimSpace(rhs)
 	if len(left) == 0 || resultName == "" {
 		return result, ErrParse
 	}
-	nameParts := strings.SplitN(left[0], "#", 2)
-	if len(nameParts) != 2 || nameParts[0] == "" || len(nameParts[1]) == 0 || len(nameParts[1]) > 8 {
+	name, id, ok := strings.Cut(left[0], "#")
+	if !ok || name == "" || len(id) == 0 || len(id) > 8 {
 		return result, ErrParse
 	}
-	constructor, err := strconv.ParseUint(nameParts[1], 16, 32)
+	constructor, err := strconv.ParseUint(id, 16, 32)
 	if err != nil {
 		return result, ErrParse
 	}
-	result.Name = nameParts[0]
+	result.Name = name
 	result.Constructor = uint32(constructor)
 	result.Result = resultName
 	result.Function = function
@@ -99,18 +111,21 @@ func parseLine(line string, function bool) (tl.Declaration, error) {
 		if token == "#" || token == "[" || token == "]" || token == "t" {
 			continue
 		}
-		fieldParts := strings.SplitN(token, ":", 2)
-		if len(fieldParts) != 2 || fieldParts[0] == "" || fieldParts[1] == "" {
+		name, typ, ok := strings.Cut(token, ":")
+		if !ok || name == "" || typ == "" {
 			return tl.Declaration{}, ErrParse
 		}
-		field := tl.Field{Name: fieldParts[0], Type: fieldParts[1], Flag: -1}
+		field := tl.Field{Name: name, Type: typ, Flag: -1}
+		if result.Fields == nil {
+			result.Fields = make([]tl.Field, 0, min(64, len(left)-1))
+		}
 		if offset := strings.IndexByte(field.Type, '?'); offset > 0 {
 			prefix := field.Type[:offset]
-			prefixParts := strings.Split(prefix, ".")
-			if len(prefixParts) != 2 || prefixParts[0] == "" {
+			word, bit, ok := strings.Cut(prefix, ".")
+			if !ok || word == "" {
 				return tl.Declaration{}, ErrParse
 			}
-			flag, err := strconv.Atoi(prefixParts[1])
+			flag, err := strconv.Atoi(bit)
 			if err != nil || flag < 0 || flag > 31 {
 				return tl.Declaration{}, ErrParse
 			}

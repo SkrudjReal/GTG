@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -280,12 +281,14 @@ func (x *DesktopStore) readMeta() (DesktopMeta, error) {
 }
 
 func layerFromTL(data []byte) (int, error) {
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "//") {
+	for len(data) != 0 {
+		var line []byte
+		line, data, _ = bytes.Cut(data, []byte{'\n'})
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, []byte("//")) {
 			continue
 		}
-		fields := strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, "//")))
+		fields := strings.Fields(string(line[2:]))
 		if len(fields) != 2 || fields[0] != "LAYER" {
 			continue
 		}

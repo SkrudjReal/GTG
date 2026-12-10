@@ -34,7 +34,7 @@ func DecodeResult(reg *Registry, data []byte, limits Limits, resultExpr string) 
 	if !normalized || len(data) > limits.MaxInput {
 		return Value{}, nil, ErrLimit
 	}
-	in := decoder{data: data, limits: limits, reg: reg, arena: &Arena{}, root: data}
+	in := decoder{data: data, limits: limits, reg: reg, root: data}
 	value, err := in.decodeValue(&resultOp)
 	if err != nil {
 		return Value{}, nil, err

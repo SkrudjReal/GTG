@@ -164,7 +164,6 @@ func dynamicFieldToValue(reg *Registry, item *op, raw any, depth int) (Value, er
 		reg:      reg,
 		limits:   DefaultLimits(),
 		seenMaps: make(map[uintptr]struct{}),
-		seenObjs: make(map[*Object]struct{}),
 	}
 	return b.coerceOp(item, raw, depth)
 }
