@@ -8,8 +8,8 @@ if ! command -v garble >/dev/null 2>&1; then
 fi
 mkdir -p "$out"
 cd "$d"
-garble -literals -tiny build -trimpath -o "$out/gtg-live" ./cmd/gtg-live
+GOGC=25 GOMEMLIMIT=1200MiB GOMAXPROCS=${GOMAXPROCS:-1} garble -literals build -trimpath -o "$out/gtg-live" ./cmd/gtg-live
 if [ -d cmd/gtg ]; then
-  garble -literals -tiny build -trimpath -o "$out/gtg" ./cmd/gtg
+  GOGC=25 GOMEMLIMIT=1200MiB GOMAXPROCS=${GOMAXPROCS:-1} garble -literals build -trimpath -o "$out/gtg" ./cmd/gtg
 fi
 ls -la "$out"

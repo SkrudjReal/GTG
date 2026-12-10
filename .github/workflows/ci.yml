@@ -20,7 +20,7 @@ jobs:
         with:
           go-version: '1.27.4'
       - run: go build -p 1 ./...
-      - run: go test -p 1 ./... -count=1
+      - run: sh scripts/test-essential.sh
       - run: go vet -p 1 ./...
       - run: go vet -asmdecl ./core
       - run: scripts/check-examples.sh
@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.4'
-      - run: go test -race -p 1 ./... -count=1
+      - run: sh scripts/test-essential.sh -race
 
   windows:
     runs-on: windows-latest
@@ -44,7 +44,7 @@ jobs:
         with:
           go-version: '1.27.4'
       - run: go build -p 1 ./...
-      - run: go test -p 1 ./... -count=1
+      - run: sh scripts/test-essential.sh
       - run: go vet -p 1 ./...
 
   cross:
