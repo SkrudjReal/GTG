@@ -8,23 +8,22 @@ import (
 	"strings"
 
 	"github.com/i-execute/GTG/core"
-	"github.com/i-execute/GTG/internal/tlgen"
-	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 var ErrFlow = errors.New("gtg: invalid authorization flow request")
 
-type Caller interface {
-	Call(context.Context, tl.Dynamic) (tl.Dynamic, error)
+type ObjectCaller interface {
+	CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error)
 }
 
 type Flow struct {
-	call    Caller
+	call    ObjectCaller
 	apiID   int32
 	apiHash []byte
 }
 
-func NewFlow(call Caller, apiID int, apiHash []byte) (*Flow, error) {
+func NewFlow(call ObjectCaller, apiID int, apiHash []byte) (*Flow, error) {
 	if call == nil || apiID <= 0 || apiID > math.MaxInt32 || len(apiHash) == 0 {
 		return nil, ErrFlow
 	}
@@ -41,103 +40,140 @@ func (x *Flow) Close() {
 	x.apiID = 0
 }
 
-func (x *Flow) SendCode(ctx context.Context, phone string) (tl.Dynamic, error) {
+func (x *Flow) SendCode(ctx context.Context, phone string) (*tlpack.Object, error) {
 	if x == nil || x.call == nil || !validPhone(phone) || len(x.apiHash) == 0 {
-		return tl.Dynamic{}, ErrFlow
+		return nil, ErrFlow
 	}
-	settings := tlgen.NewConstructorCodeSettings_AD253D78().Dynamic()
-	return x.call.Call(ctx, tlgen.MethodAuthSendCode_A677244F{
-		FPhoneNumber1: phone,
-		FApiId2:       x.apiID,
-		FApiHash3:     string(x.apiHash),
-		FSettings4:    settings,
-	}.Request())
+	reg := tlpack.Current()
+	if reg == nil {
+		return nil, ErrFlow
+	}
+	settings, ok := reg.PlanByName("codeSettings")
+	if !ok {
+		return nil, ErrFlow
+	}
+	return x.call.CallObject(ctx, "auth.sendCode", map[string]tlpack.Value{
+		"phone_number": tlpack.VString(phone),
+		"api_id":       tlpack.VInt32(x.apiID),
+		"api_hash":     tlpack.VString(string(x.apiHash)),
+		"settings":     tlpack.VObject(tlpack.NewObject(settings)),
+	})
 }
 
-func (x *Flow) SignIn(ctx context.Context, phone, codeHash string, code []byte) (tl.Dynamic, error) {
+func (x *Flow) SignIn(ctx context.Context, phone, codeHash string, code []byte) (*tlpack.Object, error) {
 	if x == nil || x.call == nil || !validPhone(phone) || codeHash == "" || len(code) == 0 || len(code) > 128 {
-		return tl.Dynamic{}, ErrFlow
+		return nil, ErrFlow
 	}
 	copyCode := append([]byte(nil), code...)
 	defer clear(copyCode)
-	text := string(copyCode)
-	return x.call.Call(ctx, tlgen.MethodAuthSignIn_8D52A951{
-		FFlags1:         1,
-		FPhoneNumber2:   phone,
-		FPhoneCodeHash3: codeHash,
-		FPhoneCode4:     &text,
-	}.Request())
+	return x.call.CallObject(ctx, "auth.signIn", map[string]tlpack.Value{
+		"phone_number":    tlpack.VString(phone),
+		"phone_code_hash": tlpack.VString(codeHash),
+		"phone_code":      tlpack.VString(string(copyCode)),
+	})
 }
 
-func (x *Flow) SignUp(ctx context.Context, phone, codeHash, firstName, lastName string) (tl.Dynamic, error) {
+func (x *Flow) SignUp(ctx context.Context, phone, codeHash, firstName, lastName string) (*tlpack.Object, error) {
 	if x == nil || x.call == nil || !validPhone(phone) || codeHash == "" || strings.TrimSpace(firstName) == "" {
-		return tl.Dynamic{}, ErrFlow
+		return nil, ErrFlow
 	}
-	return x.call.Call(ctx, tlgen.MethodAuthSignUp_AAC7B717{
-		FFlags1:         0,
-		FPhoneNumber3:   phone,
-		FPhoneCodeHash4: codeHash,
-		FFirstName5:     firstName,
-		FLastName6:      lastName,
-	}.Request())
+	fields := map[string]tlpack.Value{
+		"phone_number":    tlpack.VString(phone),
+		"phone_code_hash": tlpack.VString(codeHash),
+		"first_name":      tlpack.VString(firstName),
+		"last_name":       tlpack.VString(lastName),
+	}
+	return x.call.CallObject(ctx, "auth.signUp", fields)
 }
 
-func (x *Flow) CheckPassword(ctx context.Context, password []byte) (tl.Dynamic, error) {
+func (x *Flow) CheckPassword(ctx context.Context, password []byte) (*tlpack.Object, error) {
 	if x == nil || x.call == nil || len(password) == 0 {
-		return tl.Dynamic{}, ErrFlow
+		return nil, ErrFlow
 	}
-	account, err := x.call.Call(ctx, tlgen.NewMethodAccountGetPassword_548A30F5().Request())
+	account, err := x.call.CallObject(ctx, "account.getPassword", nil)
 	if err != nil {
-		return tl.Dynamic{}, err
+		return nil, err
 	}
 	parameters, err := passwordParameters(account)
 	if err != nil {
-		return tl.Dynamic{}, err
+		return nil, err
 	}
 	defer destroyParameters(&parameters)
 	private := make([]byte, len(parameters.Prime))
 	if _, err := rand.Read(private); err != nil {
 		clear(private)
-		return tl.Dynamic{}, err
+		return nil, err
 	}
 	defer clear(private)
 	copyPassword := append([]byte(nil), password...)
 	defer clear(copyPassword)
 	proof, err := core.BuildSRPProof(parameters, string(copyPassword), private)
 	if err != nil {
-		return tl.Dynamic{}, err
+		return nil, err
 	}
 	defer clear(proof.A)
+	reg := tlpack.Current()
+	if reg == nil {
+		return nil, ErrFlow
+	}
+	plan, ok := reg.PlanByName("inputCheckPasswordSRP")
+	if !ok {
+		return nil, ErrFlow
+	}
+	input := tlpack.NewObject(plan)
+	input.Set("srp_id", tlpack.VInt64(proof.ID))
 	m1 := append([]byte(nil), proof.M1[:]...)
 	defer clear(m1)
-	input := tlgen.ConstructorInputCheckPasswordSRP_D27FF082{FSrpId1: proof.ID, FA2: append([]byte(nil), proof.A...), FM13: m1}.Dynamic()
-	defer clear(input.Fields["A"].([]byte))
-	return x.call.Call(ctx, tlgen.MethodAuthCheckPassword_D18B4D16{FPassword1: input}.Request())
+	input.Set("A", tlpack.VBytes(append([]byte(nil), proof.A...)))
+	input.Set("M1", tlpack.VBytes(m1))
+	return x.call.CallObject(ctx, "auth.checkPassword", map[string]tlpack.Value{"password": tlpack.VObject(input)})
 }
 
-func (x *Flow) LogOut(ctx context.Context) (tl.Dynamic, error) {
+func (x *Flow) LogOut(ctx context.Context) (*tlpack.Object, error) {
 	if x == nil || x.call == nil {
-		return tl.Dynamic{}, ErrFlow
+		return nil, ErrFlow
 	}
-	return x.call.Call(ctx, tlgen.NewMethodAuthLogOut_3E72BA19().Request())
+	return x.call.CallObject(ctx, "auth.logOut", nil)
 }
 
-func passwordParameters(value tl.Dynamic) (core.SRPParameters, error) {
-	account, ok := tlgen.ConstructorAccountPassword_957B50FBFromDynamic(value)
-	if !ok || !account.FHasPassword4 || account.FCurrentAlgo5 == nil || account.FSrpB6 == nil || account.FSrpId7 == nil {
+func passwordParameters(value *tlpack.Object) (core.SRPParameters, error) {
+	if value == nil || value.Plan().Name != "account.password" {
 		return core.SRPParameters{}, ErrFlow
 	}
-	algorithm, ok := tlgen.ConstructorPasswordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow_3A912D4AFromDynamic(*account.FCurrentAlgo5)
-	if !ok {
+	hasPassword := false
+	if flag, ok := value.Field("has_password"); ok {
+		hasPassword, _ = flag.True()
+	}
+	algoValue, hasAlgo := value.Field("current_algo")
+	srpBValue, hasB := value.Field("srp_B")
+	srpIDValue, hasID := value.Field("srp_id")
+	algo, algoOK := algoValue.Object()
+	srpB, bOK := srpBValue.Bytes()
+	srpID, idOK := srpIDValue.Int64()
+	if !hasPassword || !hasAlgo || !hasB || !hasID || !algoOK || !bOK || !idOK {
+		return core.SRPParameters{}, ErrFlow
+	}
+	if algo.Plan().Name != "passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow" {
+		return core.SRPParameters{}, ErrFlow
+	}
+	gValue, hasG := algo.Field("g")
+	pValue, hasP := algo.Field("p")
+	salt1Value, hasSalt1 := algo.Field("salt1")
+	salt2Value, hasSalt2 := algo.Field("salt2")
+	g, gOK := gValue.Int32()
+	p, pOK := pValue.Bytes()
+	salt1, salt1OK := salt1Value.Bytes()
+	salt2, salt2OK := salt2Value.Bytes()
+	if !hasG || !hasP || !hasSalt1 || !hasSalt2 || !gOK || !pOK || !salt1OK || !salt2OK {
 		return core.SRPParameters{}, ErrFlow
 	}
 	parameters := core.SRPParameters{
-		ID:        *account.FSrpId7,
-		Generator: int(algorithm.FG3),
-		Prime:     append([]byte(nil), algorithm.FP4...),
-		Salt1:     append([]byte(nil), algorithm.FSalt11...),
-		Salt2:     append([]byte(nil), algorithm.FSalt22...),
-		PublicB:   append([]byte(nil), (*account.FSrpB6)...),
+		ID:        srpID,
+		Generator: int(g),
+		Prime:     append([]byte(nil), p...),
+		Salt1:     append([]byte(nil), salt1...),
+		Salt2:     append([]byte(nil), salt2...),
+		PublicB:   append([]byte(nil), srpB...),
 	}
 	if err := core.ValidateSafePrime(parameters.Prime, parameters.Generator); err != nil {
 		destroyParameters(&parameters)

@@ -1100,6 +1100,13 @@ force-push, no tags by agent.
   deep-copied at the decode boundary (message buffers are wiped).
   Legacy fetcher's generated calls are gone. All tests green incl. client
   e2e/soak/media_wire through the new path. Next: auth -> api -> runtime.
+- Stage 4.2 slice C — package `auth` migrated: Flow speaks
+  ObjectCaller.CallObject and tlpack values (sendCode/signIn/signUp/
+  checkPassword/logOut), SRP parameters parsed from dynamic objects
+  (account.password + passwordKdfAlgo), secret hygiene preserved (code/
+  password/prime buffers cleared, parameters destroyed); generated
+  request builders and typed FromDynamic parsing are gone from auth.
+  Tests green. Next: api -> runtime.
 - Push: `arch-v2` only in GTG and GTG-bench; `main` untouched;
   force-push forbidden; agent creates no tags.
 - CONTINUATION POINT (end of run 2026-12-09, context exhausted):
