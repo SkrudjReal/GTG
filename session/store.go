@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/hkdf"
 
 	"github.com/i-execute/GTG/crypto"
+	"github.com/i-execute/GTG/secret"
 )
 
 var ErrStore = errors.New("gtg: session store rejected")
@@ -704,17 +705,23 @@ func sealFrame(root []byte, header storeHeader, name string, kind AccountKind, p
 	if err != nil {
 		return storeFrame{}, err
 	}
-	defer clear(key)
+	box := secret.New(key)
+	clear(key)
 	aead, err := crypto.ResolveAEAD(header.AEAD)
 	if err != nil {
+		box.Zeroize()
 		return storeFrame{}, ErrStore
 	}
 	aad := frameAAD(header, frame)
 	defer clear(aad)
-	frame.Ciphertext, err = aead.Seal(nil, frame.Nonce[:], key, plain, aad)
-	if err != nil {
+	sealed, sealErr := box.Compute(func(plainKey []byte) ([]byte, error) {
+		return aead.Seal(nil, frame.Nonce[:], plainKey, plain, aad)
+	})
+	box.Zeroize()
+	if sealErr != nil {
 		return storeFrame{}, ErrStore
 	}
+	frame.Ciphertext = sealed
 	return frame, nil
 }
 
@@ -726,14 +733,19 @@ func openFrame(root []byte, header storeHeader, frame storeFrame) ([]byte, error
 	if err != nil {
 		return nil, ErrStoreAuthentication
 	}
-	defer clear(key)
+	box := secret.New(key)
+	clear(key)
 	aead, err := crypto.ResolveAEAD(header.AEAD)
 	if err != nil {
+		box.Zeroize()
 		return nil, ErrStoreAuthentication
 	}
 	aad := frameAAD(header, frame)
 	defer clear(aad)
-	plain, err := aead.Open(nil, frame.Nonce[:], key, frame.Ciphertext, aad)
+	plain, err := box.Compute(func(plainKey []byte) ([]byte, error) {
+		return aead.Open(nil, frame.Nonce[:], plainKey, frame.Ciphertext, aad)
+	})
+	box.Zeroize()
 	if err != nil || len(plain) > storeMaxPayload {
 		clear(plain)
 		return nil, ErrStoreAuthentication
