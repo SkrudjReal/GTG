@@ -4,8 +4,10 @@ $goDir = Join-Path $base 'go'
 $rsDir = Join-Path $base 'rs'
 $pyDir = Join-Path $base 'py'
 
-$mockExe = Join-Path $goDir 'mockserver.exe'
-$gtgExe  = Join-Path $goDir 'gtgbench.exe'
+$binDir = Join-Path $base 'bin'
+New-Item -ItemType Directory -Force $binDir | Out-Null
+$mockExe = Join-Path $binDir 'mockserver.exe'
+$gtgExe  = Join-Path $binDir 'gtgbench.exe'
 $rsExe   = Join-Path $rsDir 'target\release\rsbench.exe'
 $pyExe   = Join-Path $pyDir '.venv\Scripts\python.exe'
 $aioPy   = Join-Path $pyDir 'bench_aiogram.py'
@@ -14,9 +16,9 @@ $kuriPy  = Join-Path $pyDir 'bench_kurigram.py'
 Write-Host "=== Building Go benchmarks (windows/amd64) ==="
 Push-Location $goDir
 $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
-go build -o mockserver.exe ./mockserver
+go build -o $mockExe ./mockserver
 if ($LASTEXITCODE -ne 0) { throw "go build mockserver failed" }
-go build -o gtgbench.exe ./gtgbench
+go build -o $gtgExe ./gtgbench
 if ($LASTEXITCODE -ne 0) { throw "go build gtgbench failed" }
 Remove-Item Env:CGO_ENABLED, Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
 Pop-Location

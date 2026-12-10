@@ -3,11 +3,13 @@ set -euo pipefail
 
 BASE="$(cd "$(dirname "$0")" && pwd)"
 GO_DIR="$BASE/go"
+BIN_DIR="$BASE/bin"
 RS_DIR="$BASE/rs"
 PY_DIR="$BASE/py"
 
 echo "=== Building Go benchmarks ==="
-(cd "$GO_DIR" && CGO_ENABLED=0 go build -o mockserver ./mockserver && CGO_ENABLED=0 go build -o gtgbench ./gtgbench)
+mkdir -p "$BIN_DIR"
+(cd "$GO_DIR" && CGO_ENABLED=0 go build -o "$BIN_DIR/mockserver" ./mockserver && CGO_ENABLED=0 go build -o "$BIN_DIR/gtgbench" ./gtgbench)
 
 echo "=== Building Rust benchmarks (--release) ==="
 (cd "$RS_DIR" && cargo build --release)
@@ -25,7 +27,7 @@ if [ ! -x "$PY_BIN" ]; then
 fi
 
 MOCK_LOG=$(mktemp)
-"$GO_DIR/mockserver" -addr 127.0.0.1:0 >"$MOCK_LOG" &
+"$BIN_DIR/mockserver" -addr 127.0.0.1:0 >"$MOCK_LOG" &
 MOCK_PID=$!
 cleanup() {
   kill "$MOCK_PID" 2>/dev/null || true
@@ -48,7 +50,7 @@ fi
 echo "MOCK SERVER: $URL"
 
 echo "=== TRACK A: BOT API (GTG) ==="
-"$GO_DIR/gtgbench" -mode botapi -url "$URL"
+"$BIN_DIR/gtgbench" -mode botapi -url "$URL"
 
 echo "=== TRACK A: BOT API (Rust teloxide) ==="
 "$RS_DIR/target/release/rsbench" --mode botapi --url "$URL"
@@ -59,7 +61,7 @@ echo "=== TRACK A: BOT API (Python aiogram) ==="
 kill "$MOCK_PID" 2>/dev/null || true
 
 echo "=== TRACK B: MTPROTO 2.0 + TL (GTG) ==="
-"$GO_DIR/gtgbench" -mode mtproto
+"$BIN_DIR/gtgbench" -mode mtproto
 
 echo "=== TRACK B: MTPROTO 2.0 + TL (Rust grammers) ==="
 "$RS_DIR/target/release/rsbench" --mode mtproto
