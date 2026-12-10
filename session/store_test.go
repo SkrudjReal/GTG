@@ -1,6 +1,8 @@
 package session
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -224,4 +226,56 @@ func bytesOf(seed byte, length int) []byte {
 		out[index] = seed + byte(index*17)
 	}
 	return out
+}
+
+func TestLegacyStoreVersionReadable(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "legacy.bin")
+	credential := Credential{RawKey: bytes.Repeat([]byte{5}, 32), Machine: []byte("legacy-test"), KDF: KDFParameters{Time: 1, MemoryKiB: 8192, Threads: 1}}
+	store := NewStore()
+	account := fixtureAccount(UserAccount)
+	if err := store.Put("bot", account); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveFile(path, store, credential); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, frames, err := decodeStore(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := make([]byte, 0, len(raw))
+	legacy = append(legacy, raw[:16+storeSaltSize]...)
+	legacy[4] = storeVersionPlain
+	for _, frame := range frames {
+		var prefix [7]byte
+		binary.LittleEndian.PutUint16(prefix[:2], uint16(len(frame.Name)))
+		prefix[2] = byte(frame.Kind)
+		binary.LittleEndian.PutUint32(prefix[3:7], uint32(len(frame.Ciphertext)))
+		legacy = append(legacy, prefix[:]...)
+		legacy = append(legacy, frame.Name...)
+		legacy = append(legacy, frame.Salt[:]...)
+		legacy = append(legacy, frame.Nonce[:]...)
+		legacy = append(legacy, frame.Ciphertext...)
+	}
+	reopened, err := LoadFile(path, credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reopened
+	if err := os.WriteFile(path, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadFile(path, credential)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := loaded.Get("bot")
+	if err != nil || string(got.AuthKey) != string(account.AuthKey) {
+		t.Fatalf("legacy payload %q %v", got.AuthKey, err)
+	}
 }

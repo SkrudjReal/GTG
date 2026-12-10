@@ -2,8 +2,6 @@ package session
 
 import (
 	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -18,8 +16,9 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/hkdf"
+
+	"github.com/i-execute/GTG/crypto"
 )
 
 var ErrStore = errors.New("gtg: session store rejected")
@@ -28,7 +27,8 @@ var ErrStoreDestroyed = errors.New("gtg: session store destroyed")
 
 const (
 	storeMagic        = "GTS2"
-	storeVersion      = 2
+	storeVersion      = 3
+	storeVersionPlain = 2
 	storeSaltSize     = 16
 	storeNonceSize    = 12
 	storeMaxRecords   = 1024
@@ -118,6 +118,8 @@ type storeHeader struct {
 	MemoryKiB uint32
 	Threads   uint8
 	Salt      [storeSaltSize]byte
+	AEAD      string
+	KDF       string
 }
 
 type storeFrame struct {
@@ -646,6 +648,8 @@ func newStoreHeader(credential Credential) (storeHeader, []byte, error) {
 	header.Time = credential.KDF.Time
 	header.MemoryKiB = credential.KDF.MemoryKiB
 	header.Threads = credential.KDF.Threads
+	header.AEAD = "aes-256-gcm"
+	header.KDF = "argon2id"
 	if _, err := io.ReadFull(rand.Reader, header.Salt[:]); err != nil {
 		return storeHeader{}, nil, err
 	}
@@ -658,7 +662,16 @@ func deriveRoot(credential Credential, header storeHeader) ([]byte, error) {
 		return nil, ErrStoreAuthentication
 	}
 	if len(credential.Password) != 0 {
-		return argon2.IDKey(credential.Password, header.Salt[:], header.Time, header.MemoryKiB, header.Threads, 32), nil
+		kdf, err := crypto.ResolveKDF(header.KDF)
+		if err != nil {
+			return nil, ErrStoreAuthentication
+		}
+		params := make([]byte, 9)
+		binary.LittleEndian.PutUint32(params[0:4], header.Time)
+		binary.LittleEndian.PutUint32(params[4:8], header.MemoryKiB)
+		params[8] = header.Threads
+		defer clear(params)
+		return kdf.Derive(credential.Password, header.Salt[:], params, 32)
 	}
 	material := append([]byte(nil), credential.RawKey...)
 	material = append(material, credential.Machine...)
@@ -690,17 +703,16 @@ func sealFrame(root []byte, header storeHeader, name string, kind AccountKind, p
 		return storeFrame{}, err
 	}
 	defer clear(key)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return storeFrame{}, ErrStore
-	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := crypto.ResolveAEAD(header.AEAD)
 	if err != nil {
 		return storeFrame{}, ErrStore
 	}
 	aad := frameAAD(header, frame)
 	defer clear(aad)
-	frame.Ciphertext = aead.Seal(nil, frame.Nonce[:], plain, aad)
+	frame.Ciphertext, err = aead.Seal(nil, frame.Nonce[:], key, plain, aad)
+	if err != nil {
+		return storeFrame{}, ErrStore
+	}
 	return frame, nil
 }
 
@@ -713,17 +725,13 @@ func openFrame(root []byte, header storeHeader, frame storeFrame) ([]byte, error
 		return nil, ErrStoreAuthentication
 	}
 	defer clear(key)
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, ErrStoreAuthentication
-	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := crypto.ResolveAEAD(header.AEAD)
 	if err != nil {
 		return nil, ErrStoreAuthentication
 	}
 	aad := frameAAD(header, frame)
 	defer clear(aad)
-	plain, err := aead.Open(nil, frame.Nonce[:], frame.Ciphertext, aad)
+	plain, err := aead.Open(nil, frame.Nonce[:], key, frame.Ciphertext, aad)
 	if err != nil || len(plain) > storeMaxPayload {
 		clear(plain)
 		return nil, ErrStoreAuthentication
@@ -767,6 +775,10 @@ func encodeStore(header storeHeader, frames []storeFrame) ([]byte, error) {
 	if len(frames) < 2 || len(frames) > storeMaxRecords+1 {
 		return nil, ErrStore
 	}
+	algorithms, err := crypto.EncodeHeader(crypto.Header{Version: crypto.FormatVersion, AEAD: header.AEAD, KDF: header.KDF})
+	if err != nil {
+		return nil, err
+	}
 	out := make([]byte, 0, 64)
 	out = append(out, storeMagic...)
 	out = append(out, storeVersion)
@@ -777,6 +789,7 @@ func encodeStore(header storeHeader, frames []storeFrame) ([]byte, error) {
 	binary.LittleEndian.PutUint16(parameters[9:11], uint16(len(frames)))
 	out = append(out, parameters[:]...)
 	out = append(out, header.Salt[:]...)
+	out = append(out, algorithms...)
 	for _, frame := range frames {
 		if len(frame.Name) == 0 || len(frame.Name) > storeMaxName || len(frame.Ciphertext) < 16 || len(frame.Ciphertext) > storeMaxPayload+16 {
 			clear(out)
@@ -799,7 +812,7 @@ func encodeStore(header storeHeader, frames []storeFrame) ([]byte, error) {
 
 func decodeStore(encoded []byte) (storeHeader, []storeFrame, error) {
 	var header storeHeader
-	if len(encoded) < 4+1+11+storeSaltSize || !bytes.Equal(encoded[:4], []byte(storeMagic)) || encoded[4] != storeVersion {
+	if len(encoded) < 4+1+11+storeSaltSize || !bytes.Equal(encoded[:4], []byte(storeMagic)) || (encoded[4] != storeVersion && encoded[4] != storeVersionPlain) {
 		return header, nil, ErrStoreAuthentication
 	}
 	header.Time = binary.LittleEndian.Uint32(encoded[5:9])
@@ -811,6 +824,22 @@ func decodeStore(encoded []byte) (storeHeader, []storeFrame, error) {
 		return storeHeader{}, nil, ErrStoreAuthentication
 	}
 	offset := 16 + storeSaltSize
+	switch encoded[4] {
+	case storeVersionPlain:
+		header.AEAD = "aes-256-gcm"
+		header.KDF = "argon2id"
+	case storeVersion:
+		algorithms, consumed, err := crypto.ParseHeader(encoded[offset:])
+		if err != nil {
+			return storeHeader{}, nil, ErrStoreAuthentication
+		}
+		header.AEAD = algorithms.AEAD
+		header.KDF = algorithms.KDF
+		if algorithms.KEM != "" {
+			return storeHeader{}, nil, ErrStoreAuthentication
+		}
+		offset += consumed
+	}
 	frames := make([]storeFrame, 0, count)
 	for index := 0; index < count; index++ {
 		if len(encoded)-offset < 7 {

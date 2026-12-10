@@ -1121,6 +1121,19 @@ force-push, no tags by agent.
   derives flag bits from presence). No tlgen imports remain in runtime.
   Full suite green incl. client e2e. Migration of updates/auth/api/
   runtime complete; live tests L1/L2/L5/L7 next.
+- Stage 4U (crypto agility) COMPLETE `crypto/` package: AEAD/KDF/KEM/Hash
+  interfaces + registry (string IDs, algorithm versions, factory register,
+  runtime default swap), versioned envelope Header (v3, IDs recorded),
+  Seal/Open with downgrade refusal (ErrDowngrade without explicit flag),
+  built-ins aes-256-gcm / argon2id (params 9-byte) / pbkdf2-sha256 / sha-256
+  / sha-1. Session vault wired through the registry: store format v3 records
+  alg IDs via crypto header section (same version byte), v2 files open with
+  implicit defaults (TestLegacyStoreVersionReadable). Tests: runtime swap,
+  old-data-after-default-swap, downgrade refusal, unknown-ID clean error,
+  FuzzParseHeader 12 s smoke. docs/CRYPTO-AGILITY.md (honest framing).
+  Next: 4T turbo lanes (export/importAuthorization, stride, streaming,
+  backoff, FILE_MIGRATE, FLOOD_WAIT, cancel, resume, SHA-256, goleak, fakes),
+  then 4S, then stages 5-7.
 - Stage 4.3 — live battery BLOCKED externally: supplied bot token is
   revoked server-side (Bot API 401 on getMe incl. direct curl) and the bot
   session key came back SESSION_REVOKED; MTProto connectivity is fine
