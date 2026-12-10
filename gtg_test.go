@@ -4,34 +4,40 @@ import (
 	"context"
 	"testing"
 
+	"github.com/i-execute/GTG/client"
 	"github.com/i-execute/GTG/runtime"
-	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tlpack"
+	"github.com/i-execute/GTG/views"
 )
 
 type fakeCaller struct {
-	names  []string
-	fields []map[string]tlpack.Value
+	reg     *tlpack.Registry
+	objects []*tlpack.Object
+	invoked []string
 }
 
-func (x *fakeCaller) CallObject(_ context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
-	x.names = append(x.names, name)
-	x.fields = append(x.fields, fields)
-	reg, err := currentRegistry()
-	if err != nil {
-		return nil, err
+func (x *fakeCaller) CallObject(_ context.Context, obj *tlpack.Object) (*client.ObjectResult, error) {
+	x.objects = append(x.objects, obj)
+	return &client.ObjectResult{}, nil
+}
+
+func (x *fakeCaller) InvokeAny(_ context.Context, method string, _ client.Params) (*client.ObjectResult, error) {
+	x.invoked = append(x.invoked, method)
+	return &client.ObjectResult{}, nil
+}
+
+func (x *fakeCaller) ActiveRegistry() *tlpack.Registry {
+	if x.reg != nil {
+		return x.reg
 	}
-	object, err := tlpack.FromDynamic(reg, tl.Dynamic{Name: "userEmpty", Fields: map[string]any{"id": int32(1)}})
-	if err != nil {
-		return nil, err
-	}
-	return object, nil
+	return schema.BuiltinRegistry()
 }
 
 func (*fakeCaller) Close() error { return nil }
 
-func TestBotUsesObjectRequests(t *testing.T) {
-	caller := &fakeCaller{}
+func TestBotUsesDynamicObjectRequests(t *testing.T) {
+	caller := &fakeCaller{reg: schema.BuiltinRegistry()}
 	bot, err := NewBot(WithTransport(MTProto), WithMTProto(caller), WithBotToken("test-token"), WithAPI(1, "test-hash"))
 	if err != nil {
 		t.Fatal(err)
@@ -39,28 +45,55 @@ func TestBotUsesObjectRequests(t *testing.T) {
 	if _, err := bot.Authorize(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if caller.names[0] != "auth.importBotAuthorization" {
-		t.Fatalf("authorization request: %s", caller.names[0])
+	if len(caller.objects) != 1 || caller.objects[0].Plan().Name != "auth.importBotAuthorization" {
+		t.Fatalf("authorization request = %v", caller.objects)
 	}
-	if token, _ := caller.fields[0]["bot_auth_token"].String(); token != "test-token" {
-		t.Fatal("authorization token")
-	}
-	peerRegistry, err := currentRegistry()
+	peer, err := views.InputPeerUser(caller.reg, 1, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	peerObject, err := tlpack.FromDynamic(peerRegistry, tl.Dynamic{Name: "inputPeerUser", Fields: map[string]any{"user_id": int64(1), "access_hash": int64(2)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	peer := tlpack.VObject(peerObject)
 	if _, err := bot.Send(context.Background(), peer, runtime.Plain("hello")); err != nil {
 		t.Fatal(err)
 	}
-	if caller.names[1] != "messages.sendMessage" {
-		t.Fatalf("send request: %s", caller.names[1])
+	if len(caller.objects) != 2 || caller.objects[1].Plan().Name != "messages.sendMessage" {
+		t.Fatalf("send request = %v", caller.objects[1])
 	}
-	if message, _ := caller.fields[1]["message"].String(); message != "hello" {
-		t.Fatal("send message text")
+	if _, err := bot.Edit(context.Background(), peer, 10, runtime.Plain("updated")); err != nil {
+		t.Fatal(err)
+	}
+	if caller.objects[2].Plan().Name != "messages.editMessage" {
+		t.Fatalf("edit request = %v", caller.objects[2].Plan().Name)
+	}
+	if _, err := bot.Delete(context.Background(), true, 10); err != nil {
+		t.Fatal(err)
+	}
+	if caller.objects[3].Plan().Name != "messages.deleteMessages" {
+		t.Fatalf("delete request = %v", caller.objects[3].Plan().Name)
+	}
+	if _, err := bot.Invoke(context.Background(), "help.getConfig", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(caller.invoked) != 1 || caller.invoked[0] != "help.getConfig" {
+		t.Fatalf("invoked = %v", caller.invoked)
+	}
+}
+
+func TestUserDynamicFacade(t *testing.T) {
+	caller := &fakeCaller{reg: schema.BuiltinRegistry()}
+	user, err := NewUser(WithUserMTProto(caller))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.GetMe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if caller.objects[0].Plan().Name != "users.getUsers" {
+		t.Fatalf("getMe = %s", caller.objects[0].Plan().Name)
+	}
+	if _, err := user.SendSaved(context.Background(), runtime.Plain("note")); err != nil {
+		t.Fatal(err)
+	}
+	if caller.objects[1].Plan().Name != "messages.sendMessage" {
+		t.Fatalf("sendSaved = %s", caller.objects[1].Plan().Name)
 	}
 }

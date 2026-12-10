@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/i-execute/GTG/entities"
+	"github.com/i-execute/GTG/tl"
 )
 
 func TestTelegramEngineIngestsEnvelopeEntities(t *testing.T) {
@@ -17,13 +18,13 @@ func TestTelegramEngineIngestsEnvelopeEntities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope := fixture(t, "updates", map[string]any{
+	envelope := tl.Dynamic{Name: "updates", Fields: map[string]any{
 		"updates": []any{},
-		"users":   []any{fixture(t, "user", map[string]any{"id": int64(1), "access_hash": int64(2), "username": "one"})},
+		"users":   []any{tl.Dynamic{Name: "user", Fields: map[string]any{"id": int64(1), "access_hash": int64(2), "username": "one"}}},
 		"chats":   []any{},
 		"date":    int32(1),
 		"seq":     int32(0),
-	})
+	}}
 	if err := engine.Apply(context.Background(), envelope); err != nil {
 		t.Fatal(err)
 	}

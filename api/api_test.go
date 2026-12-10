@@ -4,38 +4,19 @@ import (
 	"context"
 	"testing"
 
-	"github.com/i-execute/GTG/tlpack"
+	"github.com/i-execute/GTG/tl"
 )
 
 type capture struct {
-	name   string
-	fields map[string]tlpack.Value
+	value tl.Dynamic
 }
 
-func (x *capture) CallObject(_ context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error) {
-	x.name = name
-	x.fields = fields
-	peer, err := apiObjectProbe()
-	if err != nil {
-		return nil, err
-	}
-	return peer, nil
-}
-
-func apiObjectProbe() (*tlpack.Object, error) {
-	reg := tlpack.Current()
-	if reg == nil {
-		return nil, ErrAPI
-	}
-	plan, ok := reg.PlanByName("inputPeerEmpty")
-	if !ok {
-		return nil, ErrAPI
-	}
-	return tlpack.NewObject(plan), nil
+func (x *capture) Call(_ context.Context, value tl.Dynamic) (tl.Dynamic, error) {
+	x.value = value
+	return tl.Dynamic{Name: "ok", Fields: map[string]any{}}, nil
 }
 
 func TestSavedMessagesOnlyAndReads(t *testing.T) {
-	apiRegistry(t)
 	capture := &capture{}
 	client, err := New(capture)
 	if err != nil {
@@ -44,18 +25,14 @@ func TestSavedMessagesOnlyAndReads(t *testing.T) {
 	if _, err := client.SendSaved(t.Context(), "hello"); err != nil {
 		t.Fatal(err)
 	}
-	peer, ok := capture.fields["peer"]
-	if !ok {
-		t.Fatal("peer missing")
-	}
-	peerObject, ok := peer.Object()
-	if !ok || peerObject.Plan().Name != "inputPeerSelf" || capture.name != "messages.sendMessage" {
+	peer, ok := capture.value.Fields["peer"].(tl.Dynamic)
+	if !ok || peer.Name != "inputPeerSelf" || capture.value.Name != "messages.sendMessage" {
 		t.Fatal("send target is not Saved Messages")
 	}
-	if _, err := client.SavedHistory(t.Context(), 0, 10); err != nil || capture.name != "messages.getHistory" {
+	if _, err := client.SavedHistory(t.Context(), 0, 10); err != nil || capture.value.Name != "messages.getHistory" {
 		t.Fatal(err)
 	}
-	if _, err := client.Dialogs(t.Context(), 10); err != nil || capture.name != "messages.getDialogs" {
+	if _, err := client.Dialogs(t.Context(), 10); err != nil || capture.value.Name != "messages.getDialogs" {
 		t.Fatal(err)
 	}
 }

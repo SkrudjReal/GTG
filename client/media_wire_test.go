@@ -151,7 +151,7 @@ func mediaDifferencePayload(t *testing.T, full bool) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := schema.BuiltinSchema().Encode(difference)
+	data, err := schema.Builtin().Encode(difference)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,12 @@ func TestMediaWireMatrix(t *testing.T) {
 		t.Fatalf("managed: %v", err)
 	}
 
-	authorize := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{"flags": 0, "api_id": 7, "api_hash": "api-hash", "bot_auth_token": "token"}}
+	authorize := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{
+		"flags":          int32(0),
+		"api_id":         int32(7),
+		"api_hash":       "api-hash",
+		"bot_auth_token": "token",
+	}}
 	value, err := managed.Call(ctx, authorize)
 	if err != nil || value.Name != "auth.authorization" {
 		t.Fatalf("authorize: %v %v", err, value)

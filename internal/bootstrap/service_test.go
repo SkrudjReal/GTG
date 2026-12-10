@@ -1,11 +1,11 @@
 package bootstrap
 
 import (
-	"github.com/i-execute/GTG/tl"
 	"testing"
 	"time"
 
 	"github.com/i-execute/GTG/schema"
+	"github.com/i-execute/GTG/tl"
 )
 
 func TestFutureSaltSelectionAndServiceParse(t *testing.T) {
@@ -14,7 +14,7 @@ func TestFutureSaltSelectionAndServiceParse(t *testing.T) {
 		tl.Dynamic{Name: "future_salt", Fields: map[string]any{"valid_since": int32(10), "valid_until": int32(20), "salt": int64(101)}},
 		tl.Dynamic{Name: "future_salt", Fields: map[string]any{"valid_since": int32(20), "valid_until": int32(30), "salt": int64(202)}},
 	}
-	body, err := schema.BuiltinSchema().Encode(tl.Dynamic{Name: "future_salts", Fields: map[string]any{"req_msg_id": int64(1), "now": int32(12), "salts": values}})
+	body, err := schema.Builtin().Encode(tl.Dynamic{Name: "future_salts", Fields: map[string]any{"req_msg_id": int64(1), "now": int32(12), "salts": values}})
 	if err != nil {
 		t.Fatal(err)
 	}

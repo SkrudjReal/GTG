@@ -11,7 +11,7 @@ import (
 	"github.com/i-execute/GTG/tl"
 )
 
-func startFakeClient(t *testing.T, handler bootstrap.FakeHandler) (*bootstrap.FakeServer, *Client, Config) {
+func startFakeClient(t testing.TB, handler bootstrap.FakeHandler) (*bootstrap.FakeServer, *Client, Config) {
 	t.Helper()
 	key := make([]byte, 256)
 	for index := range key {
@@ -216,7 +216,7 @@ func TestA3ServiceFrames(t *testing.T) {
 		}
 		var salt [8]byte
 		salt[0] = 5
-		migratePayload, err := schema.BuiltinSchema().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
+		migratePayload, err := schema.Builtin().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
 			"error_code":    int32(303),
 			"error_message": "BOT_MIGRATE_2",
 		}})
@@ -263,7 +263,12 @@ func TestA3ServiceFrames(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer managed.Close()
-		request := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{"flags": 0, "api_id": 7, "api_hash": "api-hash", "bot_auth_token": "token"}}
+		request := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{
+			"flags":          int32(0),
+			"api_id":         int32(7),
+			"api_hash":       "api-hash",
+			"bot_auth_token": "token",
+		}}
 		if _, err := managed.Call(ctx, request); err != nil {
 			t.Fatalf("migrate call: %v", err)
 		}

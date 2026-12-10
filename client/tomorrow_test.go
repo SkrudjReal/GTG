@@ -28,8 +28,8 @@ func tomorrowSchemas(t *testing.T) (merged237 *tl.Schema, plain236 *tl.Schema) {
 	mtproto := read("desktop_mtproto.tl")
 	options := schema.ValidateOptions{
 		BuiltinLayer: schema.BuiltinLayer(),
-		BuiltinDecls: schema.BuiltinDeclarations(),
-		TDLibLayer:   func(context.Context) (int, error) { return 238, nil },
+		BuiltinDecls: 2657,
+		TDLibLayer:   func(context.Context) (int, error) { return 234, nil },
 	}
 	report237, parsed237, err := schema.Validate(context.Background(), schema.DesktopBundle{
 		API: api237, MTProto: mtproto, Meta: schema.DesktopMeta{Layer: 237},
@@ -37,7 +37,7 @@ func tomorrowSchemas(t *testing.T) (merged237 *tl.Schema, plain236 *tl.Schema) {
 	if err != nil {
 		t.Fatalf("layer 237 fixture must validate: %v", err)
 	}
-	merged237, err = schema.Merge(parsed237, schema.BuiltinSchema())
+	merged237, err = schema.Merge(parsed237, schema.Builtin())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestTomorrowMethod(t *testing.T) {
 	if !sawTomorrow {
 		t.Fatal("wire fake never saw messages.sendFuture")
 	}
-	if expires := value.Fields["expires"]; expires != int32(123) {
+	if expires := value.Get("expires"); expires != int32(123) {
 		t.Fatalf("expires = %#v", expires)
 	}
 

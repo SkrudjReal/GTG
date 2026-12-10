@@ -35,7 +35,7 @@ func fixtureValidateOptions(builtinLayer int) schema.ValidateOptions {
 	return schema.ValidateOptions{
 		BuiltinLayer: builtinLayer,
 		BuiltinDecls: 2657,
-		TDLibLayer:   func(context.Context) (int, error) { return 238, nil },
+		TDLibLayer:   func(context.Context) (int, error) { return 234, nil },
 	}
 }
 
@@ -44,9 +44,8 @@ func fixtureValidateOptions(builtinLayer int) schema.ValidateOptions {
 // the builtin one, and an oversized bundle.
 func TestAdjacentLayerSwap(t *testing.T) {
 	ctx := context.Background()
-	opts := fixtureValidateOptions(schema.BuiltinLayer())
-	opts.AllowLower = true
-	runtime := schema.NewRuntime(schema.ModeTrack, schema.BuiltinSchema(), schema.BuiltinLayer(), true)
+	opts := fixtureValidateOptions(233)
+	runtime := schema.NewRuntime(schema.ModeTrack, schema.Builtin(), 233, false)
 
 	// Load layer 236 and adopt it.
 	report236, schema236, err := schema.Validate(ctx, desktopBundle(t, 236), opts)
@@ -81,14 +80,14 @@ func TestAdjacentLayerSwap(t *testing.T) {
 
 	// Rollback trigger: a bundle below the builtin layer is rejected and the
 	// active layer stays untouched unless allow-lower is set.
-	strict := schema.NewRuntime(schema.ModeTrack, schema.BuiltinSchema(), 237, false)
+	strict := schema.NewRuntime(schema.ModeTrack, schema.Builtin(), 237, false)
 	if err := strict.AdoptValidated(&schema.Accepted{Schema: schema236, Layer: 236}, report236, desktopBundle(t, 236).Meta); err == nil {
 		t.Fatal("layer below builtin must be rejected")
 	}
 	if got := runtime.Current().Layer; got != 237 {
 		t.Fatalf("rejected lower layer must not change Current().Layer, got %d", got)
 	}
-	lenient := schema.NewRuntime(schema.ModeTrack, schema.BuiltinSchema(), 237, true)
+	lenient := schema.NewRuntime(schema.ModeTrack, schema.Builtin(), 237, true)
 	if err := lenient.AdoptValidated(&schema.Accepted{Schema: schema236, Layer: 236}, report236, desktopBundle(t, 236).Meta); err != nil {
 		t.Fatalf("allow-lower must accept: %v", err)
 	}

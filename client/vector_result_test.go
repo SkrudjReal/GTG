@@ -3,12 +3,9 @@ package client
 import (
 	"encoding/binary"
 	"testing"
-
-	"github.com/i-execute/GTG/schema"
 )
 
 func TestDecodeRPCResultRootVector(t *testing.T) {
-	schema := schema.BuiltinSchema()
 	payload := make([]byte, 12)
 	binary.LittleEndian.PutUint32(payload[0:], 0x1cb5c415)
 	binary.LittleEndian.PutUint32(payload[4:], 1)
@@ -18,7 +15,7 @@ func TestDecodeRPCResultRootVector(t *testing.T) {
 	binary.LittleEndian.PutUint64(message[4:], 7)
 	copy(message[12:], payload)
 	instance := &Client{}
-	instance.schema.Store(schema)
+	instance.snapshot.Store(builtinSnapshot())
 	value, matched, err := instance.decodeRPCResult(message, 7, "Vector<Bool>")
 	if err != nil || !matched {
 		t.Fatalf("decode failed: %v matched=%v", err, matched)

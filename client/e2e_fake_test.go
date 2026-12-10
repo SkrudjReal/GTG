@@ -32,7 +32,7 @@ func fakeDifferencePayload(t *testing.T, full bool) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := schema.BuiltinSchema().Encode(payload)
+		data, err := schema.Builtin().Encode(payload)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ func fakeDifferencePayload(t *testing.T, full bool) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := schema.BuiltinSchema().Encode(difference)
+	data, err := schema.Builtin().Encode(difference)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +126,12 @@ func TestA2EndToEndFake(t *testing.T) {
 		t.Fatalf("managed: %v", err)
 	}
 
-	authorize := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{"flags": 0, "api_id": 7, "api_hash": "api-hash", "bot_auth_token": "token"}}
+	authorize := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{
+		"flags":          int32(0),
+		"api_id":         int32(7),
+		"api_hash":       "api-hash",
+		"bot_auth_token": "token",
+	}}
 	value, err := managed.Call(ctx, authorize)
 	if err != nil || value.Name != "auth.authorization" {
 		t.Fatalf("authorize: %v %v", err, value.Name)
@@ -200,14 +205,24 @@ func TestA2EndToEndFake(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	if _, err := managed.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: map[string]any{"peer": peer, "message": "hello", "random_id": 12345}}); err != nil {
+	if _, err := managed.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: map[string]any{
+		"peer":      peer,
+		"message":   "hello",
+		"random_id": int64(12345),
+	}}); err != nil {
 		t.Fatalf("send: %v", err)
 	}
-	edited := "edited"
-	if _, err := managed.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: map[string]any{"peer": peer, "id": 1, "message": edited}}); err != nil {
+	if _, err := managed.Call(ctx, tl.Dynamic{Name: "messages.editMessage", Fields: map[string]any{
+		"peer":    peer,
+		"id":      int32(1),
+		"message": "edited",
+	}}); err != nil {
 		t.Fatalf("edit: %v", err)
 	}
-	if _, err := managed.Call(ctx, tl.Dynamic{Name: "messages.deleteMessages", Fields: map[string]any{"revoke": true, "id": []any{int32(1)}}}); err != nil {
+	if _, err := managed.Call(ctx, tl.Dynamic{Name: "messages.deleteMessages", Fields: map[string]any{
+		"revoke": true,
+		"id":     []any{int32(1)},
+	}}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 

@@ -134,7 +134,7 @@ func paddedIntForTest(value *big.Int) []byte {
 }
 
 func encodeFakeResult(value tl.Dynamic) ([]byte, error) {
-	return schema.BuiltinSchema().Encode(value)
+	return schema.Builtin().Encode(value)
 }
 
 func fakeRpcError(code int32, message string) tl.Dynamic {
