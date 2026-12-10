@@ -61,3 +61,26 @@ re-saved, or read through `Options{AllowDowngrade}` tooling.
 default at runtime, and the old envelope still opens via its recorded IDs.
 `TestDowngradeRefusedWithoutFlag` proves the downgrade refusal.
 `FuzzParseHeader` (12 s smoke) proves clean errors on hostile headers.
+
+## Post-quantum KEM and hybrid mode (stage 4S)
+
+Implementations registered through the same KEM registry:
+
+| ID | kind | notes |
+|----|------|-------|
+| `ml-kem-768` | post-quantum KEM | circl (Cloudflare, BSD-3), FIPS-203 ML-KEM |
+| `x25519` | classical KEM | ephemeral ECDH, stdlib crypto/ecdh |
+| `hybrid-mlkem768-x25519` | hybrid | shared = SHA-256("gtg/hybrid-kem/v1" || pq || classical); both halves must agree |
+
+Hybrid policy: the classical path is mandatory and always works alone; the
+post-quantum half is added on top through the KDF and the result requires
+BOTH. A break of one component does not hand over the session by itself
+(classical-only privacy stays until both are broken in the same era).
+The hybrid is NOT the default: existing users keep their current envelopes.
+Migration path: enable by registering/setting the KEM in the vault header
+(v3 carries the ID); old containers open without any KEM; when the default
+ever changes, readers keep resolving the recorded ID, so nothing breaks and
+nothing downgrades silently (ErrDowngrade covers writers).
+
+Round-trips for all three, tamper checks and header integration are tested
+in crypto/kem_test.go; hybrid is opt-in, no default change.

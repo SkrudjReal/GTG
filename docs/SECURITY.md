@@ -1,32 +1,49 @@
-# Security model and release review
+# Security model
 
-## Assets and trust boundaries
+Honest scope: this library is designed to be patched quickly when (not if)
+something in it breaks. It is not "unbreakable", nothing here "prevents CVEs",
+and a mathematical break of a primitive is not something code can prevent.
+Obfuscation and memory encryption raise the cost of mass automated analysis
+and casual reversing; they do not protect a running process from whoever
+controls the machine it runs on.
 
-The primary assets are authorization material, long-term and temporary key bytes, session identifiers, server salts, encrypted vault contents, and plaintext payloads. Callers own credential acquisition, peer authorization, server selection, transport establishment, filesystem permissions, and process isolation. Telegram servers and networks are untrusted transport peers until protocol authentication succeeds.
+## What each mechanism protects
 
-GTG keeps secrets in caller-provided memory only where possible, clears selected transient buffers on destruction, and provides an encrypted local vault. It does not log credentials. Live checks consume only the documented environment variable names and must not persist values or chat identifiers.
+| mechanism | protects against | does NOT protect against |
+|-----------|------------------|--------------------------|
+| zeroization (secret.Box, clear after use) | leftover secrets in freed buffers, swap, crash dumps, simple memory greps | a debugger attached while the secret is in use; cold-boot on live RAM |
+| masked storage (XOR with separate runtime mask) | scanning a dump for plaintext keys; accidental log/format leaks | an attacker who can read both buffers at the same time |
+| mlock (Unix) | secrets being paged out to disk | any local privileged reader; Windows has no equivalent here (VirtualLock not wired; documented limitation) |
+| hybrid KEM (ml-kem-768 + x25519, see crypto/) | "harvest now, decrypt later" of recorded traffic IF the PQ primitive holds | a break of either component's assumptions; traffic analysis; endpoint compromise |
+| vault format v3 with algorithm IDs | silent downgrade; unreadable old data after algorithm swap | someone with the password/key |
+| garble -literals obfuscation | casual reversing, signature/string scanning, mass unpacking scripts | targeted reverse engineering with time and motivation; dynamic tracing; the code must execute in the clear on the CPU eventually |
 
-## Covered properties
+## Пределы защиты / Protection limits
 
-- TL decoding is bounded by explicit input, byte, vector, and nesting limits.
-- Encrypted packet helpers verify authenticated MTProto payloads before accepting plaintext.
-- Vault file operations use a lock-file protocol and platform-specific memory/file handling.
-- Dynamic unknown constructors preserve opaque data rather than being treated as typed messages.
-- Irreversible auth-key destruction requires an explicit confirmation value.
+An actively running process is NOT protected from a local privileged
+attacker by any of the mechanisms above. Any program that decrypts data must
+present it to the CPU in plaintext at some point; whoever controls the machine
+(debugger, dynamic tracing, memory dump at the right moment, hypervisor) can
+see it. This is a fundamental property of running code, not an implementation
+flaw, and no amount of obfuscation changes it. The honest promise of this
+library is narrower: raise the bar for mass automated analysis and script
+kiddies, keep secrets out of accidental leaks (swap, dumps, logs), and stay
+replaceable when a primitive weakens (docs/CRYPTO-AGILITY.md).
 
-## Non-goals and residual risk
+## Threat model summary
 
-GTG is not a complete client, account-security product, sandbox, key-management service, or guarantee against a compromised host. It does not claim live interoperability for unavailable paths, resistance to memory disclosure, protection from a malicious caller, metadata privacy, denial-of-service resistance beyond documented parser bounds, or protocol safety for unimplemented lifecycle recovery paths. AES-IGE is part of MTProto compatibility and not a recommendation for new protocol designs.
+In scope: stolen laptop at rest (vault encrypted, keys zeroized), leaked
+crash dump or swap file, passive traffic recording today against tomorrow's
+cryptanalysis (hybrid PQ mode), automated binary triage.
 
-## Release review
+Out of scope: the machine owner, malware running as the same user with a
+debugger, a compromised Telegram account, side channels of the CPU, and
+breaks of the underlying primitives themselves.
 
-A release candidate requires:
+## Secret handling rules for contributors
 
-1. dependency and schema-lock review, including digest verification;
-2. static checks, tests, race checks, bounded fuzz evidence, and platform cross-builds recorded with their limits;
-3. review of exported API changes and generated schema diff;
-4. secret-pattern and prohibited-term scans of reachable blobs and new commit messages;
-5. archive, bundle, checksum, and clean-unpack verification;
-6. a documented disposition for every unexecuted live, platform, or hardware validation.
-
-Report vulnerabilities privately to the repository security contact when one is published. Do not include credentials, session data, or live chat identifiers in an issue or reproduction.
+- Secrets (auth keys, passwords, salts, tokens) live in []byte or secret.Box,
+  never in string; zero after use; minimize copies (pass slices, not values).
+- No secret values in errors, logs, or test golden files.
+- The MTProto protocol primitives (SHA-1/SHA-256 inside the protocol) are
+  fixed by Telegram and must not be swapped (see CRYPTO-AGILITY.md).
