@@ -8,13 +8,13 @@ report() {
 }
 
 check_patterns() {
-  if printf '%s\n' "$files" | grep -E '(^|/)(\.garble(\.toml)?|garble\.toml|garble\.cfg|\.gogarble)$' >/tmp/scan-traces.out 2>&1; then
-    report "garble config file (built-in)"
-    sed 's/^/    /' /tmp/scan-traces.out
-  fi
   files=$(git ls-files)
   if [ -z "$files" ]; then
     return 0
+  fi
+  if printf '%s\n' "$files" | grep -E '(^|/)(\.garble(\.toml)?|garble\.toml|garble\.cfg|\.gogarble)$' >/tmp/scan-traces.out 2>&1; then
+    report "garble config file (built-in)"
+    sed 's/^/    /' /tmp/scan-traces.out
   fi
   if printf '%s\n' "$files" | xargs grep -nIE 't\.me/(\+|joinchat/)[A-Za-z0-9_-]+' >/tmp/scan-traces.out 2>&1; then
     report "invite link (built-in)"
