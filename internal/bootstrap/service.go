@@ -3,14 +3,35 @@ package bootstrap
 import (
 	"context"
 	"encoding/binary"
+	"fmt"
 	"sort"
 	"time"
 
-	"github.com/i-execute/GTG/schema"
+	tlschema "github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
 var ErrConfirmation = ErrEncrypted
+
+// Restored state can need both clock correction and a new salt before the RPC
+// succeeds. Keep one shared, bounded budget for these protocol-directed retries.
+const maxServiceAttempts = 4
+
+// BadMessageError reports the last authenticated service status after the
+// bounded retry budget. It intentionally contains no message IDs or payloads.
+type BadMessageError struct{ Code int32 }
+
+func (e *BadMessageError) Error() string {
+	return fmt.Sprintf("gtg: service retry limit (code=%d)", e.Code)
+}
+func (e *BadMessageError) Unwrap() error { return ErrEncrypted }
+
+func serviceRetryFailure(code int32) error {
+	if code == 0 {
+		return ErrEncrypted
+	}
+	return &BadMessageError{Code: code}
+}
 
 type FutureSalt struct {
 	ValidSince int64
@@ -105,45 +126,55 @@ func (x *EncryptedSession) PingDelayDisconnect(ctx context.Context, pingID uint6
 	if pingID == 0 || disconnect < time.Second || disconnect > 24*time.Hour {
 		return 0, nil, ErrEncrypted
 	}
-	return x.exchangeDynamic(ctx, tl.Dynamic{Name: "ping_delay_disconnect", Fields: map[string]any{
-		"ping_id":          int64(pingID),
-		"disconnect_delay": int32(disconnect / time.Second),
-	}})
+	return x.exchangeDynamic(ctx, tl.Dynamic{
+		Name:   "ping_delay_disconnect",
+		Fields: map[string]any{"ping_id": int64(pingID), "disconnect_delay": int32(disconnect / time.Second)},
+	})
 }
 
 func (x *EncryptedSession) exchangeDynamic(ctx context.Context, request tl.Dynamic) (uint64, [][]byte, error) {
 	if x == nil {
 		return 0, nil, ErrEncrypted
 	}
-	body, err := schema.Builtin().Encode(request)
+	body, err := tlschema.Builtin().Encode(request)
 	if err != nil {
 		return 0, nil, ErrEncrypted
 	}
+	defer clear(body)
 	return x.Exchange(ctx, body)
 }
 
 func (x *EncryptedSession) acceptService(messages [][]byte) (bool, uint64) {
 	resend := false
 	var rejected uint64
-	active := schema.Builtin()
+	s := tlschema.Builtin()
 	for _, message := range messages {
 		if len(message) < 4 {
 			continue
 		}
 		constructor := binary.LittleEndian.Uint32(message[:4])
+		if retry, id := retryService(message); retry {
+			resend, rejected = true, id
+		}
 		if constructor == 0xedab447b && len(message) == 28 {
-			binary.LittleEndian.PutUint64(x.salt[:], binary.LittleEndian.Uint64(message[20:28]))
-			resend = true
-			rejected = binary.LittleEndian.Uint64(message[4:12])
+			var next [8]byte
+			binary.LittleEndian.PutUint64(next[:], binary.LittleEndian.Uint64(message[20:28]))
+			if next != x.salt {
+				x.salt = next
+				x.saltGen++
+			}
 			continue
 		}
 		if constructor == 0xa7eff811 && len(message) >= 20 {
-			resend = true
-			rejected = binary.LittleEndian.Uint64(message[4:12])
 			continue
 		}
 		if constructor == 0x9ec20908 && len(message) == 28 {
-			binary.LittleEndian.PutUint64(x.salt[:], binary.LittleEndian.Uint64(message[20:28]))
+			var next [8]byte
+			binary.LittleEndian.PutUint64(next[:], binary.LittleEndian.Uint64(message[20:28]))
+			if next != x.salt {
+				x.salt = next
+				x.saltGen++
+			}
 			continue
 		}
 		if constructor == 0x62d6b459 {
@@ -152,7 +183,7 @@ func (x *EncryptedSession) acceptService(messages [][]byte) (bool, uint64) {
 		if constructor != 0xae500895 {
 			continue
 		}
-		value, unknown, err := active.Decode(message)
+		value, unknown, err := s.Decode(message)
 		if err != nil || unknown != nil || value.Name != "future_salts" {
 			continue
 		}
@@ -179,6 +210,16 @@ func (x *EncryptedSession) acceptService(messages [][]byte) (bool, uint64) {
 		}
 	}
 	return resend, rejected
+}
+
+func retryService(body []byte) (bool, uint64) {
+	if len(body) >= 20 {
+		ctor := binary.LittleEndian.Uint32(body)
+		if (ctor == 0xedab447b && len(body) == 28) || ctor == 0xa7eff811 {
+			return true, binary.LittleEndian.Uint64(body[4:12])
+		}
+	}
+	return false, 0
 }
 
 func (x *EncryptedSession) mergeFutureSalts(values []FutureSalt) {

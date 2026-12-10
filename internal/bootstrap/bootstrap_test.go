@@ -171,10 +171,11 @@ func TestLegacyPacketRoundTripAndPongContainer(t *testing.T) {
 	for index := range auth {
 		auth[index] = byte(index + 19)
 	}
-	box, err := newLegacyMTProto(auth)
+	box, err := newPacketBox(auth)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer box.destroy()
 	payload := make([]byte, 48)
 	binary.LittleEndian.PutUint32(payload[28:32], 16)
 	binary.LittleEndian.PutUint32(payload[32:36], constructorPingDelayDisconnect)

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/i-execute/GTG/core"
@@ -75,7 +76,7 @@ type wsConn struct {
 	wmu    sync.Mutex
 	rbuf   []byte
 	frag   []byte
-	closed bool
+	closed atomic.Bool
 }
 
 func (x *wsConn) Read(p []byte) (int, error) {
@@ -103,8 +104,7 @@ func (x *wsConn) Close() error {
 	if x == nil || x.raw == nil {
 		return nil
 	}
-	if !x.closed {
-		x.closed = true
+	if x.closed.CompareAndSwap(false, true) {
 		_ = x.writeFrame(wsClose, []byte{0x03, 0xe8})
 	}
 	return x.raw.Close()
@@ -129,8 +129,7 @@ func (x *wsConn) readMessage() error {
 				code = binary.BigEndian.Uint16(payload[:2])
 			}
 			clear(payload)
-			if !x.closed {
-				x.closed = true
+			if x.closed.CompareAndSwap(false, true) {
 				_ = x.writeFrame(wsClose, []byte{0x03, 0xe8})
 			}
 			return wsCloseError{code}

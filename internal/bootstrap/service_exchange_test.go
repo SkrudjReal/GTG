@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,12 +20,12 @@ func TestExchangeServiceFramesReorderedDuplicateAndRetry(t *testing.T) {
 	for index := range key {
 		key[index] = byte(index + 1)
 	}
-	clientBox, err := newLegacyMTProto(key)
+	clientBox, err := newPacketBox(key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer clientBox.destroy()
-	serverBox, err := newLegacyMTProto(key)
+	serverBox, err := newPacketBox(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ type fakeRequest struct {
 	sessionID [8]byte
 }
 
-func receiveRequest(connection *Connection, box *legacyMTProto) (fakeRequest, error) {
+func receiveRequest(connection *Connection, box *packetBox) (fakeRequest, error) {
 	for {
 		packet, err := connection.ReadPacket()
 		if err != nil {
@@ -127,7 +128,7 @@ func receiveRequest(connection *Connection, box *legacyMTProto) (fakeRequest, er
 	}
 }
 
-func drainAck(connection *Connection, box *legacyMTProto) error {
+func drainAck(connection *Connection, box *packetBox) error {
 	packet, err := connection.ReadPacket()
 	if err != nil {
 		return err
@@ -144,11 +145,11 @@ func drainAck(connection *Connection, box *legacyMTProto) error {
 	return nil
 }
 
-func sendResponse(connection *Connection, box *legacyMTProto, sessionID [8]byte, body []byte) error {
+func sendResponse(connection *Connection, box *packetBox, sessionID [8]byte, body []byte) error {
 	defer clear(body)
 	payload := make([]byte, 32+len(body))
 	copy(payload[8:16], sessionID[:])
-	binary.LittleEndian.PutUint64(payload[16:24], 4)
+	binary.LittleEndian.PutUint64(payload[16:24], serviceResponseID())
 	binary.LittleEndian.PutUint32(payload[24:28], 1)
 	binary.LittleEndian.PutUint32(payload[28:32], uint32(len(body)))
 	copy(payload[32:], body)
@@ -160,6 +161,17 @@ func sendResponse(connection *Connection, box *legacyMTProto, sessionID [8]byte,
 	err = connection.WritePacket(packet)
 	clear(packet)
 	return err
+}
+
+var responseIDs struct {
+	sync.Mutex
+	ids messageIDs
+}
+
+func serviceResponseID() uint64 {
+	responseIDs.Lock()
+	defer responseIDs.Unlock()
+	return responseIDs.ids.next(time.Now()) | 1
 }
 
 func serviceBadSalt(requestID uint64, salt uint64) []byte {
@@ -202,7 +214,7 @@ func serviceContainer(messages ...[]byte) []byte {
 	binary.LittleEndian.PutUint32(body[4:8], uint32(len(messages)))
 	offset := 8
 	for index, message := range messages {
-		binary.LittleEndian.PutUint64(body[offset:offset+8], uint64(index+1)*4)
+		binary.LittleEndian.PutUint64(body[offset:offset+8], serviceResponseID())
 		binary.LittleEndian.PutUint32(body[offset+8:offset+12], uint32(index*2))
 		binary.LittleEndian.PutUint32(body[offset+12:offset+16], uint32(len(message)))
 		copy(body[offset+16:], message)
