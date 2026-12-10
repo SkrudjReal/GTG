@@ -34,6 +34,11 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 			if declResolvable(reg, decl) {
 				kept = append(kept, decl)
 			} else {
+				// Transport-only constructors may use manually decoded envelopes,
+				// but accepting a schema must never silently remove an API method.
+				if decl.Function {
+					return nil, ErrSchema
+				}
 				changed = true
 			}
 		}
@@ -53,6 +58,11 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 	for index := range reg.plans {
 		if err := compileFields(reg, reg.plans[index], decls[index].Fields); err != nil {
 			return nil, err
+		}
+		if reg.plans[index].Function {
+			if _, err := parseTypeOp(reg, reg.plans[index].Result); err != nil {
+				return nil, err
+			}
 		}
 	}
 	reg.checksum = checksum(reg.plans)

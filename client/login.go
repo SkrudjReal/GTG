@@ -8,60 +8,13 @@ import (
 	"io"
 
 	"github.com/i-execute/GTG/core"
-	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/views"
 )
 
-type Params = map[string]any
-
-func (x *Client) Invoke(ctx context.Context, name string, params Params) (tl.Dynamic, error) {
-	fields := make(map[string]any, len(params))
-	for key, value := range params {
-		converted, err := invokeValue(value)
-		if err != nil {
-			return tl.Dynamic{}, fmt.Errorf("%w: %s: %s: %v", ErrParam, name, key, err)
-		}
-		fields[key] = converted
-	}
-	return x.Call(ctx, tl.Dynamic{Name: name, Fields: fields})
-}
-
-func invokeValue(value any) (any, error) {
-	switch typed := value.(type) {
-	case map[string]any:
-		constructor, ok := typed["_"].(string)
-		if !ok {
-			return nil, fmt.Errorf("nested value without constructor marker")
-		}
-		fields := make(map[string]any, len(typed)-1)
-		for key, item := range typed {
-			if key == "_" {
-				continue
-			}
-			converted, err := invokeValue(item)
-			if err != nil {
-				return nil, err
-			}
-			fields[key] = converted
-		}
-		return tl.Dynamic{Name: constructor, Fields: fields}, nil
-	case []any:
-		items := make([]any, 0, len(typed))
-		for _, item := range typed {
-			converted, err := invokeValue(item)
-			if err != nil {
-				return nil, err
-			}
-			items = append(items, converted)
-		}
-		return items, nil
-	default:
-		return value, nil
-	}
-}
-
-// Login flow for a fresh user session: auth.sendCode → auth.signIn →
-// (optional) auth.checkPassword with the cloud-password SRP proof. All calls
-// go through the dynamic Invoke against the runtime schema.
+// Login flow for a fresh user session: auth.sendCode -> auth.signIn ->
+// (optional) auth.checkPassword with the cloud-password SRP proof, plus QR
+// login (auth.exportLoginToken / auth.importLoginToken). All calls run through
+// dynamic tlpack objects against the active runtime schema.
 
 // SendCode requests a login code for the phone number and returns the
 // phone_code_hash needed by SignIn plus the delivery type constructor name
@@ -70,62 +23,82 @@ func (x *Client) SendCode(ctx context.Context, phone string) (string, string, er
 	if x == nil || phone == "" {
 		return "", "", ErrRPC
 	}
-	value, err := x.Invoke(ctx, "auth.sendCode", Params{
-		"phone_number": phone,
-		"api_id":       int32(x.apiID),
-		"api_hash":     string(x.apiHash),
-		"settings":     tl.Dynamic{Name: "codeSettings", Fields: map[string]any{}},
-	})
+	reg := x.registryNow()
+	req, err := views.AuthSendCode(reg, phone, int32(x.apiID), string(x.apiHash))
 	if err != nil {
 		return "", "", err
 	}
-	hash, _ := value.Fields["phone_code_hash"].(string)
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return "", "", err
+	}
+	sent, ok := views.SentCodeOf(res.Object())
+	if !ok {
+		return "", "", fmt.Errorf("%w: unexpected sendCode response", ErrRPC)
+	}
+	hash, _ := sent.PhoneCodeHash()
 	if hash == "" {
 		return "", "", fmt.Errorf("%w: sendCode without phone_code_hash", ErrRPC)
 	}
-	sentType, _ := value.Fields["type"].(tl.Dynamic)
-	return hash, sentType.Name, nil
+	return hash, sent.TypeName(), nil
 }
 
 // SignIn exchanges the code for authorization. A 2FA-protected account
-// returns the SESSION_PASSWORD_NEEDED RPC error; follow up with
-// CheckPassword.
+// returns the SESSION_PASSWORD_NEEDED RPC error; follow up with CheckPassword.
 func (x *Client) SignIn(ctx context.Context, phone, codeHash, code string) error {
 	if x == nil || phone == "" || codeHash == "" || code == "" {
 		return ErrRPC
 	}
-	_, err := x.Invoke(ctx, "auth.signIn", Params{
-		"phone_number":    phone,
-		"phone_code_hash": codeHash,
-		"phone_code":      code,
-	})
+	reg := x.registryNow()
+	req, err := views.AuthSignIn(reg, phone, codeHash, code)
+	if err != nil {
+		return err
+	}
+	_, err = x.CallObject(ctx, req)
 	return err
 }
 
-// CheckPassword proves the cloud password with SRP and completes the
-// authorization.
+// CheckPassword proves the cloud password with SRP and completes authorization.
 func (x *Client) CheckPassword(ctx context.Context, password string) error {
 	if x == nil || password == "" {
 		return ErrRPC
 	}
-	value, err := x.Invoke(ctx, "account.getPassword", Params{})
+	reg := x.registryNow()
+	getPw, err := views.AccountGetPassword(reg)
 	if err != nil {
 		return err
 	}
-	fields := value.Fields
-	algoValue, _ := fields["current_algo"].(tl.Dynamic)
-	serverB, _ := fields["srp_B"].([]byte)
-	srpID, _ := fields["srp_id"].(int64)
-	if algoValue.Name == "" || len(serverB) == 0 {
+	res, err := x.CallObject(ctx, getPw)
+	if err != nil {
+		return err
+	}
+	pw, ok := views.AccountPasswordOf(res.Object())
+	if !ok {
+		return fmt.Errorf("%w: unexpected account.getPassword response", ErrRPC)
+	}
+	algo := pw.CurrentAlgo()
+	serverB, _ := pw.SRPB()
+	srpID, _ := pw.SRPID()
+	if algo == nil || len(serverB) == 0 {
 		return fmt.Errorf("%w: no current password algo", ErrRPC)
 	}
-	params := core.SRPParameters{ID: srpID}
-	params.Salt1, _ = algoValue.Fields["salt1"].([]byte)
-	params.Salt2, _ = algoValue.Fields["salt2"].([]byte)
-	gValue, _ := algoValue.Fields["g"].(int32)
-	params.Generator = int(gValue)
-	params.Prime, _ = algoValue.Fields["p"].([]byte)
-	params.PublicB = serverB
+	salt1V, _ := algo.Field("salt1")
+	salt2V, _ := algo.Field("salt2")
+	gV, _ := algo.Field("g")
+	pV, _ := algo.Field("p")
+	salt1, _ := salt1V.Bytes()
+	salt2, _ := salt2V.Bytes()
+	gVal, _ := gV.Int32()
+	prime, _ := pV.Bytes()
+
+	params := core.SRPParameters{
+		ID:        srpID,
+		Salt1:     salt1,
+		Salt2:     salt2,
+		Generator: int(gVal),
+		Prime:     prime,
+		PublicB:   serverB,
+	}
 	if err := core.ValidateSafePrime(params.Prime, params.Generator); err != nil {
 		return err
 	}
@@ -136,17 +109,77 @@ func (x *Client) CheckPassword(ctx context.Context, password string) error {
 	if _, err := io.ReadFull(rand.Reader, privateA); err != nil {
 		return err
 	}
+	defer clear(privateA)
 	proof, err := core.BuildSRPProof(params, password, privateA)
 	if err != nil {
 		return err
 	}
-	_, err = x.Invoke(ctx, "auth.checkPassword", Params{
-		"password": tl.Dynamic{Name: "inputCheckPasswordSRP", Fields: map[string]any{
-			"srp_id": proof.ID,
-			"A":      proof.A,
-			"M1":     proof.M1[:],
-		}},
-	})
+	defer clear(proof.A)
+	srpObj, err := views.InputCheckPasswordSRP(reg, proof.ID, proof.A, proof.M1[:])
+	if err != nil {
+		return err
+	}
+	checkReq, err := views.AuthCheckPassword(reg, srpObj)
+	if err != nil {
+		return err
+	}
+	_, err = x.CallObject(ctx, checkReq)
+	return err
+}
+
+// ExportLoginToken starts or polls QR login and returns the auth.LoginToken view.
+func (x *Client) ExportLoginToken(ctx context.Context, exceptIDs ...int64) (views.LoginToken, error) {
+	if x == nil {
+		return views.LoginToken{}, ErrRPC
+	}
+	reg := x.registryNow()
+	req, err := views.AuthExportLoginToken(reg, int32(x.apiID), string(x.apiHash), exceptIDs)
+	if err != nil {
+		return views.LoginToken{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.LoginToken{}, err
+	}
+	tok, ok := views.LoginTokenOf(res.Object())
+	if !ok {
+		return views.LoginToken{}, ErrRPC
+	}
+	return tok, nil
+}
+
+// ImportLoginToken finishes QR login after a DC migration token response.
+func (x *Client) ImportLoginToken(ctx context.Context, token []byte) (views.LoginToken, error) {
+	if x == nil || len(token) == 0 {
+		return views.LoginToken{}, ErrRPC
+	}
+	reg := x.registryNow()
+	req, err := views.AuthImportLoginToken(reg, token)
+	if err != nil {
+		return views.LoginToken{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.LoginToken{}, err
+	}
+	tok, ok := views.LoginTokenOf(res.Object())
+	if !ok {
+		return views.LoginToken{}, ErrRPC
+	}
+	return tok, nil
+}
+
+// LogOut terminates the current authorization on Telegram servers.
+func (x *Client) LogOut(ctx context.Context) error {
+	if x == nil {
+		return ErrRPC
+	}
+	reg := x.registryNow()
+	req, err := views.AuthLogOut(reg)
+	if err != nil {
+		return err
+	}
+	_, err = x.CallObject(ctx, req)
 	return err
 }
 
@@ -168,7 +201,7 @@ func IsPasswordNeeded(err error) bool {
 // (revoked, expired or unbound key): the owner must import a fresh session.
 func IsSessionInvalid(err error) bool {
 	switch rpcMessage(err) {
-	case "SESSION_REVOKED", "AUTH_KEY_EXPIRED", "AUTH_KEY_UNBOUND", "SESSION_EXPIRED":
+	case "SESSION_REVOKED", "AUTH_KEY_EXPIRED", "AUTH_KEY_UNBOUND", "SESSION_EXPIRED", "AUTH_KEY_UNREGISTERED":
 		return true
 	}
 	return false

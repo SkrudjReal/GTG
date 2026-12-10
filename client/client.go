@@ -1,26 +1,22 @@
 package client
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/i-execute/GTG/internal/bootstrap"
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
+	"github.com/i-execute/GTG/views"
 )
 
 var ErrRPC = errors.New("gtg: RPC response rejected")
-
-var ErrParam = errors.New("gtg: invalid request parameter")
 
 type Transport uint8
 
@@ -37,6 +33,9 @@ type ProxyConfig struct {
 }
 
 type Config struct {
+	// UpdateBuffer enables continuous receiving and concurrent multiplexed RPCs
+	// when positive (maximum 65536). Overflow terminates the stream explicitly.
+	UpdateBuffer  int
 	Endpoint      string
 	Transport     Transport
 	AuthKey       []byte
@@ -51,6 +50,12 @@ type Config struct {
 	DC            int
 	Proxy         *ProxyConfig
 	WS            *WSConfig
+	// Schema optionally configures automatic schema resolution (ModePinned,
+	// ModeTrack, ModeOffline with transactional cache and fallback).
+	Schema *schema.ResolveOptions
+	// SchemaLoader optionally applies a stateful schema.Loader during Dial.
+	// If both SchemaLoader and Schema are nil, the embedded schema is used.
+	SchemaLoader *schema.Loader
 }
 
 type WSConfig struct {
@@ -72,10 +77,13 @@ func (x *RPCError) Error() string {
 }
 
 type Client struct {
-	mu            sync.Mutex
+	mu            operationMutex
+	lifetime      context.Context
+	shutdown      context.CancelFunc
 	session       *bootstrap.EncryptedSession
-	schema        atomic.Pointer[tl.Schema]
-	layer         atomic.Int32
+	stream        *bootstrap.Stream
+	snapshot      atomic.Pointer[SchemaSnapshot]
+	onUpdate      atomic.Pointer[func(*tlpack.Object)]
 	apiID         int
 	apiHash       []byte
 	deviceModel   string
@@ -86,7 +94,13 @@ type Client struct {
 }
 
 func Dial(ctx context.Context, config Config) (*Client, error) {
-	if len(config.AuthKey) != 256 {
+	if ctx == nil {
+		return nil, ErrParam
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(config.AuthKey) != 256 || config.UpdateBuffer < 0 || config.UpdateBuffer > 65536 {
 		return nil, ErrRPC
 	}
 	var session *bootstrap.EncryptedSession
@@ -111,15 +125,161 @@ func Dial(ctx context.Context, config Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := &Client{session: session, apiID: config.APIID, apiHash: append([]byte(nil), config.APIHash...), deviceModel: config.DeviceModel, systemVersion: config.SystemVersion, appVersion: config.AppVersion, language: config.Language}
-	client.schema.Store(schema.BuiltinSchema())
-	client.layer.Store(int32(schema.BuiltinLayer()))
+	client := &Client{
+		session:       session,
+		apiID:         config.APIID,
+		apiHash:       append([]byte(nil), config.APIHash...),
+		deviceModel:   config.DeviceModel,
+		systemVersion: config.SystemVersion,
+		appVersion:    config.AppVersion,
+		language:      config.Language,
+	}
+	client.lifetime, client.shutdown = context.WithCancel(context.Background())
+	client.snapshot.Store(builtinSnapshot())
+	if config.SchemaLoader != nil {
+		if _, err := config.SchemaLoader.Apply(ctx, client); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	} else if config.Schema != nil {
+		if _, err := client.SyncSchema(ctx, *config.Schema); err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
+	if config.UpdateBuffer > 0 {
+		client.stream, err = session.StartStream(config.UpdateBuffer)
+		if err != nil {
+			_ = client.Close()
+			return nil, err
+		}
+	}
 	return client, nil
+}
+
+// OnUpdate registers a callback invoked whenever unsolicited update objects
+// arrive (piggybacked in sync RPC containers or via PollPush). Callbacks are
+// always executed AFTER releasing the client's operation lock so handlers may
+// safely invoke RPC methods on the same client.
+func (x *Client) OnUpdate(fn func(*tlpack.Object)) {
+	if x == nil {
+		return
+	}
+	if fn == nil {
+		x.onUpdate.Store(nil)
+		return
+	}
+	x.onUpdate.Store(&fn)
+}
+
+func (x *Client) collectPushMessages(messages [][]byte, reg *tlpack.Registry, excludeReqID uint64) []*tlpack.Object {
+	cb := x.onUpdate.Load()
+	if cb == nil || *cb == nil {
+		return nil
+	}
+	var collected []*tlpack.Object
+	for _, msg := range messages {
+		if len(msg) < 4 {
+			continue
+		}
+		if excludeReqID != 0 {
+			if _, matched := bootstrap.ResponsePayload(msg, excludeReqID); matched {
+				continue
+			}
+		}
+		cid := binaryLittle(msg[:4])
+		if isMTProtoServiceCID(cid) {
+			continue
+		}
+		owned := append([]byte(nil), msg...)
+		obj, _, err := tlpack.DecodeWith(reg, owned, tlpack.DefaultLimits())
+		if err != nil || obj == nil {
+			clear(owned)
+			continue
+		}
+		collected = append(collected, obj)
+	}
+	return collected
+}
+
+func (x *Client) dispatchPushedObjects(objects []*tlpack.Object) {
+	if len(objects) == 0 {
+		return
+	}
+	cb := x.onUpdate.Load()
+	if cb == nil || *cb == nil {
+		return
+	}
+	fn := *cb
+	for _, obj := range objects {
+		fn(obj)
+	}
+}
+
+func isMTProtoServiceCID(cid uint32) bool {
+	switch cid {
+	case 0xedab447b, // bad_server_salt
+		0xa7eff811, // bad_msg_notification
+		0x9ec20908, // new_session_created
+		0x62d6b459, // msgs_ack
+		0xae500895, // future_salts
+		0x347773c5, // pong
+		0xf35c6d01: // rpc_result
+		return true
+	}
+	return false
+}
+
+// PollPush drains one pending update from the continuous stream (if enabled)
+// and dispatches it to OnUpdate outside any lock. If ctx expires with no update
+// ready, it returns nil. When UpdateBuffer is 0, it returns ErrUpdatesDisabled.
+func (x *Client) PollPush(ctx context.Context) error {
+	if x == nil || ctx == nil {
+		return ErrRPC
+	}
+	if x.stream == nil {
+		return ErrUpdatesDisabled
+	}
+	res, err := x.NextUpdate(ctx)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil
+		}
+		return err
+	}
+	if obj := res.Object(); obj != nil {
+		x.dispatchPushedObjects([]*tlpack.Object{obj})
+	}
+	return nil
+}
+
+// DiagSnapshot returns secret-free post-framing diagnostic ring entries from
+// the underlying MTProto 2 session.
+func (x *Client) DiagSnapshot() []FrameDiag {
+	if x == nil {
+		return nil
+	}
+	if err := x.mu.RLockContext(context.Background()); err != nil {
+		return nil
+	}
+	sess := x.session
+	x.mu.RUnlock()
+	if sess == nil {
+		return nil
+	}
+	return sess.DiagSnapshot()
+}
+
+func (x *Client) supportsConcurrent() bool {
+	return x != nil && x.stream != nil
 }
 
 func (x *Client) Close() error {
 	if x == nil {
 		return nil
+	}
+	if x.shutdown != nil {
+		x.shutdown()
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -128,29 +288,39 @@ func (x *Client) Close() error {
 	}
 	err := x.session.Close()
 	x.session = nil
+	x.stream = nil
 	clear(x.apiHash)
 	x.apiHash = nil
 	return err
 }
 
 func (x *Client) Ping(id uint64) error {
+	return x.PingContext(context.Background(), id)
+}
+
+func (x *Client) PingContext(ctx context.Context, id uint64) error {
 	if x == nil {
 		return ErrRPC
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.session == nil {
-		return ErrRPC
+	ctx, finish, err := x.operationContext(ctx)
+	if err != nil {
+		return err
 	}
-	return x.session.Ping(id)
+	defer finish()
+	release, err := x.lockSession(ctx, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return x.session.PingContext(ctx, id)
 }
 
 func (x *Client) SessionState() (salt [8]byte, offset int64, ok bool) {
 	if x == nil {
 		return [8]byte{}, 0, false
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
+	_ = x.mu.RLockContext(context.Background())
+	defer x.mu.RUnlock()
 	if x.session == nil {
 		return [8]byte{}, 0, false
 	}
@@ -161,17 +331,20 @@ func (x *Client) Call(ctx context.Context, request tl.Dynamic) (tl.Dynamic, erro
 	if x == nil {
 		return tl.Dynamic{}, ErrRPC
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.session == nil {
-		return tl.Dynamic{}, ErrRPC
+	ctx, finish, err := x.operationContext(ctx)
+	if err != nil {
+		return tl.Dynamic{}, err
 	}
-	if !x.initialized {
-		if err := x.initialize(ctx); err != nil {
-			return tl.Dynamic{}, err
-		}
+	defer finish()
+	release, err := x.lockSession(ctx, true)
+	if err != nil {
+		return tl.Dynamic{}, err
 	}
-	return x.callRaw(ctx, request)
+	snap := x.ActiveSnapshot()
+	res, pushed, callErr := x.callRaw(ctx, snap, request)
+	release()
+	x.dispatchPushedObjects(pushed)
+	return res, callErr
 }
 
 func (x *Client) initialize(ctx context.Context) error {
@@ -194,20 +367,20 @@ func (x *Client) initialize(ctx context.Context) error {
 	if language == "" {
 		language = "en"
 	}
-	query := tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}
-	connection := tl.Dynamic{Name: "initConnection", Fields: map[string]any{
-		"flags":            int32(0),
-		"api_id":           int32(x.apiID),
-		"device_model":     device,
-		"system_version":   system,
-		"app_version":      version,
-		"system_lang_code": language,
-		"lang_pack":        "",
-		"lang_code":        language,
-		"query":            query,
-	}}
-	wrapped := tl.Dynamic{Name: "invokeWithLayer", Fields: map[string]any{"layer": int32(x.ActiveLayer()), "query": connection}}
-	_, err := x.callRaw(ctx, wrapped)
+	snap := x.ActiveSnapshot()
+	query, err := views.HelpGetConfig(snap.Registry)
+	if err != nil {
+		return err
+	}
+	connection, err := views.InitConnection(snap.Registry, int32(x.apiID), device, system, version, language, query)
+	if err != nil {
+		return err
+	}
+	wrapped, err := views.InvokeWithLayer(snap.Registry, int32(snap.Layer), connection)
+	if err != nil {
+		return err
+	}
+	_, _, err = x.callObjectLocked(ctx, snap.Registry, wrapped)
 	if err == nil {
 		x.initialized = true
 	}
@@ -218,91 +391,214 @@ func (x *Client) AuthorizeBot(ctx context.Context, token []byte) (tl.Dynamic, er
 	if x == nil || len(token) == 0 {
 		return tl.Dynamic{}, ErrRPC
 	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
+	ctx, finish, err := x.operationContext(ctx)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	defer finish()
+	if err := x.mu.LockContext(ctx); err != nil {
+		return tl.Dynamic{}, err
+	}
 	if x.session == nil || len(x.apiHash) == 0 {
+		x.mu.Unlock()
 		return tl.Dynamic{}, ErrRPC
 	}
 	if !x.initialized {
 		if err := x.initialize(ctx); err != nil {
+			x.mu.Unlock()
 			return tl.Dynamic{}, err
 		}
 	}
 	if x.apiID <= 0 || x.apiID > math.MaxInt32 {
+		x.mu.Unlock()
 		return tl.Dynamic{}, ErrRPC
 	}
-	request := tl.Dynamic{Name: "auth.importBotAuthorization", Fields: map[string]any{
-		"flags":          int32(0),
-		"api_id":         int32(x.apiID),
-		"api_hash":       string(x.apiHash),
-		"bot_auth_token": string(token),
-	}}
-	result, err := x.callRaw(ctx, request)
-	if err == nil {
+	snap := x.ActiveSnapshot()
+	req, err := views.AuthImportBotAuthorization(snap.Registry, int32(x.apiID), string(x.apiHash), string(token))
+	if err != nil {
+		x.mu.Unlock()
+		return tl.Dynamic{}, err
+	}
+	res, pushed, callErr := x.callObjectLocked(ctx, snap.Registry, req)
+	if callErr == nil {
 		clear(x.apiHash)
 		x.apiHash = nil
 	}
-	return result, err
+	x.mu.Unlock()
+	x.dispatchPushedObjects(pushed)
+	if callErr != nil {
+		return tl.Dynamic{}, callErr
+	}
+	return res.Dynamic(), nil
 }
 
 func (x *Client) GetMe(ctx context.Context) (tl.Dynamic, error) {
-	self := tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}
-	return x.Call(ctx, tl.Dynamic{Name: "users.getFullUser", Fields: map[string]any{"id": self}})
+	reg := x.registryNow()
+	self, err := views.InputUserSelf(reg)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	req, err := views.UsersGetFullUser(reg, self)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return tl.Dynamic{}, err
+	}
+	return res.Dynamic(), nil
 }
 
-func (x *Client) callRaw(ctx context.Context, request tl.Dynamic) (tl.Dynamic, error) {
-	encoded, err := x.schemaNow().Encode(request)
+// GetMeUser fetches the current account via users.getUsers(inputUserSelf)
+// and returns it as a typed views.User.
+func (x *Client) GetMeUser(ctx context.Context) (views.User, error) {
+	reg := x.registryNow()
+	self, err := views.InputUserSelf(reg)
 	if err != nil {
-		return tl.Dynamic{}, err
+		return views.User{}, err
 	}
+	req, err := views.UsersGetUsers(reg, self)
+	if err != nil {
+		return views.User{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.User{}, err
+	}
+	list := res.List()
+	if len(list) == 0 {
+		return views.User{}, ErrRPC
+	}
+	obj, ok := list[0].Object()
+	if !ok {
+		return views.User{}, ErrRPC
+	}
+	user, ok := views.UserOf(obj)
+	if !ok {
+		return views.User{}, ErrRPC
+	}
+	return user, nil
+}
+
+// GetConfig fetches help.getConfig and returns a typed views.Config.
+func (x *Client) GetConfig(ctx context.Context) (views.Config, error) {
+	reg := x.registryNow()
+	req, err := views.HelpGetConfig(reg)
+	if err != nil {
+		return views.Config{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.Config{}, err
+	}
+	cfg, ok := views.ConfigOf(res.Object())
+	if !ok {
+		return views.Config{}, ErrRPC
+	}
+	return cfg, nil
+}
+
+// ExportAuthorization exports authorization bytes for migrating/opening a lane
+// on targetDC.
+func (x *Client) ExportAuthorization(ctx context.Context, targetDC int) (views.ExportedAuthorization, error) {
+	if targetDC <= 0 {
+		return views.ExportedAuthorization{}, ErrParam
+	}
+	reg := x.registryNow()
+	req, err := views.AuthExportAuthorization(reg, int32(targetDC))
+	if err != nil {
+		return views.ExportedAuthorization{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.ExportedAuthorization{}, err
+	}
+	exp, ok := views.ExportedAuthorizationOf(res.Object())
+	if !ok {
+		return views.ExportedAuthorization{}, ErrRPC
+	}
+	return exp, nil
+}
+
+// ImportAuthorization imports exported authorization bytes on this connection.
+func (x *Client) ImportAuthorization(ctx context.Context, id int64, data []byte) (views.Authorization, error) {
+	if id == 0 || len(data) == 0 {
+		return views.Authorization{}, ErrParam
+	}
+	reg := x.registryNow()
+	req, err := views.AuthImportAuthorization(reg, id, data)
+	if err != nil {
+		return views.Authorization{}, err
+	}
+	res, err := x.CallObject(ctx, req)
+	if err != nil {
+		return views.Authorization{}, err
+	}
+	authz, ok := views.AuthorizationOf(res.Object())
+	if !ok {
+		return views.Authorization{}, ErrRPC
+	}
+	return authz, nil
+}
+
+func (x *Client) callRaw(ctx context.Context, snap *SchemaSnapshot, request tl.Dynamic) (tl.Dynamic, []*tlpack.Object, error) {
+	expect, err := snap.Schema.MethodResult(request)
+	if err != nil {
+		return tl.Dynamic{}, nil, fmt.Errorf("%w: %v", ErrParam, err)
+	}
+	encoded, err := snap.Schema.Encode(request)
+	if err != nil {
+		return tl.Dynamic{}, nil, err
+	}
+	defer clear(encoded)
 	requestID, messages, err := x.session.Exchange(ctx, encoded)
 	if err != nil {
-		return tl.Dynamic{}, err
+		return tl.Dynamic{}, nil, err
 	}
 	defer clearMessages(messages)
-	expect := ""
-	if declaration, ok := x.schemaNow().Declaration(request.Name); ok {
-		expect = declaration.Result
-	}
+	pushed := x.collectPushMessages(messages, snap.Registry, requestID)
 	for _, message := range messages {
-		response, matched, err := x.decodeRPCResult(message, requestID, expect)
+		response, matched, err := x.decodeRPCResultWith(snap.Schema, message, requestID, expect)
 		if err != nil {
-			return tl.Dynamic{}, err
+			return tl.Dynamic{}, pushed, err
 		}
 		if matched {
-			return response, nil
+			return response, pushed, nil
 		}
 	}
-	return tl.Dynamic{}, fmt.Errorf("%w: response did not match request", ErrRPC)
+	return tl.Dynamic{}, pushed, fmt.Errorf("%w: response did not match request", ErrRPC)
 }
 
 func (x *Client) decodeRPCResult(message []byte, requestID uint64, expect string) (tl.Dynamic, bool, error) {
-	result, ok := x.schemaNow().Declaration("rpc_result")
-	if !ok || len(message) < 12 || binaryLittle(message[:4]) != result.Constructor {
+	return x.decodeRPCResultWith(x.schemaNow(), message, requestID, expect)
+}
+
+func (x *Client) decodeRPCResultWith(s *tl.Schema, message []byte, requestID uint64, expect string) (tl.Dynamic, bool, error) {
+	payload, matched := bootstrap.ResponsePayload(message, requestID)
+	if !matched {
 		return tl.Dynamic{}, false, nil
 	}
-	if binaryLittle64(message[4:12]) != requestID {
-		return tl.Dynamic{}, false, nil
-	}
-	return x.decodeResult(message[12:], expect)
+	return x.decodeResultWith(s, payload, expect)
 }
 
 func (x *Client) decodeResult(data []byte, expect string) (tl.Dynamic, bool, error) {
-	gzipPacked, hasGzip := x.schemaNow().Declaration("gzip_packed")
+	return x.decodeResultWith(x.schemaNow(), data, expect)
+}
+
+func (x *Client) decodeResultWith(s *tl.Schema, data []byte, expect string) (tl.Dynamic, bool, error) {
+	gzipPacked, hasGzip := s.Declaration("gzip_packed")
 	if hasGzip && len(data) >= 4 && binaryLittle(data[:4]) == gzipPacked.Constructor {
-		packed, err := tlBytes(data[4:])
+		plain, scratch, err := unwrapGzipResult(data, gzipPacked.Constructor)
 		if err != nil {
-			return tl.Dynamic{}, true, ErrRPC
+			return tl.Dynamic{}, true, fmt.Errorf("%w: %w", ErrRPC, err)
 		}
-		plain, err := unpackGzip(packed)
-		clear(packed)
-		if err != nil {
-			return tl.Dynamic{}, true, ErrRPC
-		}
-		defer clear(plain)
-		return x.decodeResult(plain, expect)
+		defer clear(scratch)
+		data = plain
 	}
-	value, unknown, err := x.schemaNow().DecodeExpect(data, expect)
+	if rpcErr, ok := s.Declaration("rpc_error"); ok && len(data) >= 4 && binaryLittle(data[:4]) == rpcErr.Constructor {
+		expect = rpcErr.Result
+	}
+	value, unknown, err := s.DecodeExpect(data, expect)
 	if err != nil {
 		return tl.Dynamic{}, true, fmt.Errorf("%w: cannot decode %q: %v", ErrRPC, expect, err)
 	}
@@ -319,11 +615,10 @@ func (x *Client) decodeResult(data []byte, expect string) (tl.Dynamic, bool, err
 	}
 	decoded, ok := value.(tl.Dynamic)
 	if !ok {
-		items, ok := value.([]any)
-		if !ok {
-			return tl.Dynamic{}, true, fmt.Errorf("%w: decode %q did not produce dynamic or item list", ErrRPC, expect)
+		if items, ok := value.([]any); ok {
+			return tl.Dynamic{Name: expect, Fields: map[string]any{"items": items}}, true, nil
 		}
-		return tl.Dynamic{Name: expect, Fields: map[string]any{"items": items}}, true, nil
+		return tl.Dynamic{Name: expect, Fields: map[string]any{"value": value}}, true, nil
 	}
 	if decoded.Name == "rpc_error" {
 		code, ok := decoded.Fields["error_code"].(int32)
@@ -354,15 +649,6 @@ func parseRPCError(code int, message string) error {
 		}
 	}
 	return result
-}
-
-func unpackGzip(data []byte) ([]byte, error) {
-	reader, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-	return io.ReadAll(io.LimitReader(reader, 16<<20))
 }
 
 func tlBytes(data []byte) ([]byte, error) {

@@ -1,6 +1,9 @@
 package tlpack
 
-import "math"
+import (
+	"math"
+	"strings"
+)
 
 func Encode(obj *Object) ([]byte, error) {
 	return EncodeInto(nil, obj)
@@ -10,15 +13,18 @@ func EncodeInto(buf []byte, obj *Object) ([]byte, error) {
 	if obj == nil || obj.plan == nil {
 		return nil, ErrCodec
 	}
-	out := encoder{data: buf}
+	out := encoder{data: buf, start: len(buf)}
 	if err := out.object(obj); err != nil {
+		clear(out.data[out.start:])
 		return nil, err
 	}
 	return out.data, nil
 }
 
 type encoder struct {
-	data []byte
+	data         []byte
+	start, depth int
+	err          error
 }
 
 func (e *encoder) u32(value uint32) {
@@ -27,7 +33,7 @@ func (e *encoder) u32(value uint32) {
 	raw[1] = byte(value >> 8)
 	raw[2] = byte(value >> 16)
 	raw[3] = byte(value >> 24)
-	e.data = append(e.data, raw[:]...)
+	e.fixed(raw[:])
 }
 
 func (e *encoder) u64(value uint64) {
@@ -35,27 +41,38 @@ func (e *encoder) u64(value uint64) {
 	for index := range raw {
 		raw[index] = byte(value >> (8 * index))
 	}
-	e.data = append(e.data, raw[:]...)
+	e.fixed(raw[:])
 }
 
 func (e *encoder) fixed(value []byte) {
+	if e.err != nil {
+		return
+	}
+	if len(value) > DefaultLimits().MaxInput-(len(e.data)-e.start) {
+		e.err = ErrLimit
+		return
+	}
 	e.data = append(e.data, value...)
 }
 
 func (e *encoder) bytes(value []byte) {
-	if len(value) < 254 {
-		e.data = append(e.data, byte(len(value)))
-	} else {
-		e.data = append(e.data, 254, byte(len(value)), byte(len(value)>>8), byte(len(value)>>16))
+	if len(value) > 0xffffff {
+		e.err = ErrLimit
+		return
 	}
-	e.data = append(e.data, value...)
-	for len(e.data)&3 != 0 {
-		e.data = append(e.data, 0)
+	if len(value) < 254 {
+		e.fixed([]byte{byte(len(value))})
+	} else {
+		e.fixed([]byte{254, byte(len(value)), byte(len(value) >> 8), byte(len(value) >> 16)})
+	}
+	e.fixed(value)
+	for e.err == nil && (len(e.data)-e.start)&3 != 0 {
+		e.fixed([]byte{0})
 	}
 }
 
 func (e *encoder) object(obj *Object) error {
-	if obj.plan == nil {
+	if obj == nil || obj.plan == nil {
 		return ErrCodec
 	}
 	e.u32(obj.plan.Constructor)
@@ -63,6 +80,14 @@ func (e *encoder) object(obj *Object) error {
 }
 
 func (e *encoder) fields(obj *Object) error {
+	if e.err != nil {
+		return e.err
+	}
+	if e.depth >= DefaultLimits().MaxDepth {
+		return ErrLimit
+	}
+	e.depth++
+	defer func() { e.depth-- }()
 	plan := obj.plan
 	words := make(map[int]uint32, 2)
 	for key, members := range plan.groups {
@@ -92,6 +117,10 @@ func (e *encoder) fields(obj *Object) error {
 			e.u32(words[ord])
 			continue
 		case opTrue:
+			value := obj.values[ord]
+			if value.kind != KindInvalid && value.kind != KindTrue || next.slot < 0 && value.kind != KindTrue {
+				return ErrCodec
+			}
 			continue
 		}
 		if next.slot >= 0 && words[next.slot]&(1<<next.bit) == 0 {
@@ -101,11 +130,19 @@ func (e *encoder) fields(obj *Object) error {
 			return err
 		}
 	}
-	return nil
+	return e.err
 }
 
 func (e *encoder) value(item *op, value Value) error {
+	if e.err != nil {
+		return e.err
+	}
 	switch item.kind {
+	case opTrue:
+		if value.kind != KindTrue {
+			return ErrCodec
+		}
+		return nil
 	case opInt32:
 		if value.kind != KindInt32 {
 			return ErrCodec
@@ -157,6 +194,14 @@ func (e *encoder) value(item *op, value Value) error {
 		if value.kind != KindObject {
 			return ErrCodec
 		}
+		if value.obj == nil || value.obj.plan == nil {
+			return ErrCodec
+		}
+		if item.typeExpr != "Object" && item.typeExpr != "X" && !strings.HasPrefix(item.typeExpr, "!") {
+			if value.obj.plan.Function || value.obj.plan.Result != item.typeExpr {
+				return ErrCodec
+			}
+		}
 		return e.object(value.obj)
 	case opBare:
 		if value.kind != KindObject || value.obj == nil || value.obj.plan == nil {
@@ -166,29 +211,25 @@ func (e *encoder) value(item *op, value Value) error {
 			return ErrCodec
 		}
 		return e.fields(value.obj)
-	case opVector:
+	case opVector, opBareVector:
 		if value.kind != KindList {
 			return ErrCodec
 		}
-		e.u32(vectorID)
+		if len(value.list) > DefaultLimits().MaxVector || e.depth >= DefaultLimits().MaxDepth {
+			return ErrLimit
+		}
+		e.depth++
+		defer func() { e.depth-- }()
+		if item.kind == opVector {
+			e.u32(vectorID)
+		}
 		e.u32(uint32(len(value.list)))
 		for index := range value.list {
 			if err := e.value(item.item, value.list[index]); err != nil {
 				return err
 			}
 		}
-		return nil
-	case opBareVector:
-		if value.kind != KindList {
-			return ErrCodec
-		}
-		e.u32(uint32(len(value.list)))
-		for index := range value.list {
-			if err := e.value(item.item, value.list[index]); err != nil {
-				return err
-			}
-		}
-		return nil
+		return e.err
 	}
 	return ErrCodec
 }

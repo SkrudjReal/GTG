@@ -1,78 +1,127 @@
 package schema
 
 import (
+	"crypto/sha256"
 	_ "embed"
-	"strconv"
-	"strings"
+	"encoding/hex"
+	"fmt"
 	"sync"
 
+	"github.com/i-execute/GTG/internal/tlparse"
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
-//go:embed testdata/desktop_api_layer237.tl
-var builtinAPI []byte
+//go:embed builtin_api.tl
+var builtinAPITL []byte
 
-//go:embed testdata/desktop_mtproto.tl
-var builtinMTProto []byte
+//go:embed builtin_mtproto.tl
+var builtinMTProtoTL []byte
 
-var builtinOnce sync.Once
+//go:embed builtin_wire.tl
+var builtinWireTL []byte
 
 var (
-	builtinSchema *tl.Schema
-	builtinLayer  int
-	builtinErr    error
+	builtinOnce     sync.Once
+	builtinSchema   *tl.Schema
+	builtinRegistry *tlpack.Registry
+	builtinLayer    int
+	builtinSHA256   string
+	builtinErr      error
 )
 
-var builtinManual = []tl.Declaration{
-	{Name: "rpc_result", Constructor: 0xf35c6d01, Result: "RpcResult", Fields: []tl.Field{
-		{Name: "req_msg_id", Type: "long", Flag: -1},
-		{Name: "result", Type: "string", Flag: -1},
-	}},
-	{Name: "msg_container", Constructor: 0x73f1f8dc, Result: "MessageContainer", Fields: []tl.Field{
-		{Name: "messages", Type: "vector<%Message>", Flag: -1},
-	}},
-}
-
-func loadBuiltin() {
-	parsed, err := BuildSchema(builtinAPI, builtinMTProto)
-	if err != nil {
-		builtinErr = err
-		return
-	}
-	declarations := append(parsed.Declarations(), builtinManual...)
-	builtinSchema, builtinErr = tl.Build(declarations)
-	if builtinErr != nil {
-		return
-	}
-	builtinLayer = parseLayer(builtinAPI)
-}
-
-func parseLayer(source []byte) int {
-	for _, line := range strings.Split(string(source), "\n") {
-		trimmed := strings.TrimSpace(line)
-		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "//"))
-		if strings.HasPrefix(trimmed, "LAYER ") {
-			if value, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(trimmed, "LAYER "))); err == nil {
-				return value
-			}
+func initBuiltin() {
+	builtinOnce.Do(func() {
+		layer, err := layerFromTL(builtinAPITL)
+		if err != nil {
+			builtinErr = fmt.Errorf("%w: embedded builtin_api.tl: %v", ErrValidate, err)
+			return
 		}
-	}
-	return 0
-}
-
-func BuiltinSchema() *tl.Schema {
-	builtinOnce.Do(loadBuiltin)
+		apiDecls, err := tlparse.Parse(builtinAPITL)
+		if err != nil {
+			builtinErr = fmt.Errorf("%w: builtin_api.tl: %v", ErrValidate, err)
+			return
+		}
+		mtDecls, err := tlparse.Parse(builtinMTProtoTL)
+		if err != nil {
+			builtinErr = fmt.Errorf("%w: builtin_mtproto.tl: %v", ErrValidate, err)
+			return
+		}
+		wireDecls, err := tlparse.Parse(builtinWireTL)
+		if err != nil {
+			builtinErr = fmt.Errorf("%w: builtin_wire.tl: %v", ErrValidate, err)
+			return
+		}
+		all := make([]tl.Declaration, 0, len(apiDecls)+len(mtDecls)+len(wireDecls))
+		all = append(all, apiDecls...)
+		all = append(all, mtDecls...)
+		all = append(all, wireDecls...)
+		built, err := tl.Build(all)
+		if err != nil {
+			builtinErr = fmt.Errorf("%w: builtin build: %v", ErrValidate, err)
+			return
+		}
+		reg, err := tlpack.Compile(built.Declarations())
+		if err != nil {
+			builtinErr = fmt.Errorf("%w: builtin compile: %v", ErrValidate, err)
+			return
+		}
+		h := sha256.New()
+		h.Write(builtinAPITL)
+		h.Write(builtinMTProtoTL)
+		h.Write(builtinWireTL)
+		builtinSHA256 = hex.EncodeToString(h.Sum(nil))
+		builtinSchema = built
+		builtinRegistry = reg
+		builtinLayer = layer
+	})
 	if builtinErr != nil {
 		panic(builtinErr)
 	}
+}
+
+// Builtin returns the embedded pinned TL schema (compiled once from the
+// embedded .tl snapshots without generated Go source files).
+func Builtin() *tl.Schema {
+	initBuiltin()
 	return builtinSchema
 }
 
+// BuiltinRegistry returns the compiled tlpack.Registry for the embedded schema.
+func BuiltinRegistry() *tlpack.Registry {
+	initBuiltin()
+	return builtinRegistry
+}
+
+// BuiltinLayer returns the Telegram API layer declared in the embedded snapshot.
 func BuiltinLayer() int {
-	builtinOnce.Do(loadBuiltin)
+	initBuiltin()
 	return builtinLayer
 }
 
+// BuiltinSHA256 returns the SHA-256 digest of the embedded schema inputs.
+func BuiltinSHA256() string {
+	initBuiltin()
+	return builtinSHA256
+}
+
+// BuiltinWire returns the MTProto wire-level envelope declarations that are
+// commented out in upstream mtproto.tl files.
+func BuiltinWire() []tl.Declaration {
+	decls, err := tlparse.Parse(builtinWireTL)
+	if err != nil {
+		panic(err)
+	}
+	return decls
+}
+
+// BuiltinSchema is an alias for Builtin kept for compatibility with callers
+// referencing the embedded schema by its older name.
+func BuiltinSchema() *tl.Schema {
+	return Builtin()
+}
+
+// BuiltinDeclarations reports the number of declarations in the embedded schema.
 func BuiltinDeclarations() int {
-	return len(BuiltinSchema().Declarations())
+	return len(Builtin().Declarations())
 }

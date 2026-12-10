@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/i-execute/GTG/core"
-	gtgschema "github.com/i-execute/GTG/schema"
+	tlschema "github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tl"
 )
 
@@ -74,19 +74,21 @@ func fakeRSAKey() (*rsa.PrivateKey, core.RSAPublicKey, uint64, error) {
 type FakeHandler func(request tl.Dynamic) ([]byte, error)
 
 type FakeConfig struct {
-	AuthKey   []byte
-	Handshake bool
-	Salt      [8]byte
-	Handler   FakeHandler
+	AuthKey            []byte
+	Handshake          bool
+	Salt               [8]byte
+	Handler            FakeHandler
+	ConcurrentHandlers bool
 }
 
 type FakeServer struct {
+	sendMu   sync.Mutex
 	listener net.Listener
 	config   FakeConfig
 	rsaKey   *rsa.PrivateKey
 	pub      core.RSAPublicKey
 	fingerp  uint64
-	box      *legacyMTProto
+	box      *packetBox
 	mu       sync.Mutex
 	conns    map[*Connection]struct{}
 	session  [8]byte
@@ -111,7 +113,7 @@ type FakeServer struct {
 }
 
 func (x *FakeServer) Push(value tl.Dynamic) error {
-	body, err := gtgschema.BuiltinSchema().Encode(value)
+	body, err := x.requestSchema().Encode(value)
 	if err != nil {
 		return err
 	}
@@ -149,7 +151,7 @@ func StartFake(config FakeConfig) (*FakeServer, error) {
 		server.fingerp = fingerprint
 	}
 	if len(config.AuthKey) == 256 {
-		box, boxErr := newLegacyMTProto(config.AuthKey)
+		box, boxErr := newPacketBox(config.AuthKey)
 		if boxErr != nil {
 			_ = listener.Close()
 			return nil, boxErr
@@ -183,7 +185,7 @@ func (x *FakeServer) requestSchema() *tl.Schema {
 	if schema := x.schema.Load(); schema != nil {
 		return schema
 	}
-	return gtgschema.BuiltinSchema()
+	return tlschema.Builtin()
 }
 
 func (x *FakeServer) SetHandler(handler FakeHandler) {
@@ -272,7 +274,12 @@ func (x *FakeServer) serve(conn net.Conn) {
 }
 
 func (x *FakeServer) replyPlain(connection *Connection, body []byte) error {
-	packet := encodePlain(x.ids.next(time.Now()), body)
+	x.sendMu.Lock()
+	defer x.sendMu.Unlock()
+	x.mu.Lock()
+	id := x.ids.next(time.Now()) | 1
+	x.mu.Unlock()
+	packet := encodePlain(id, body)
 	defer clear(packet)
 	return connection.WritePacket(packet)
 }
@@ -465,7 +472,7 @@ func (x *FakeServer) servePlain(connection *Connection, first []byte) error {
 				clear(authKey)
 				return err
 			}
-			box, err := newLegacyMTProto(authKey)
+			box, err := newPacketBox(authKey)
 			if err != nil {
 				clear(authKey)
 				return err
@@ -676,6 +683,17 @@ func (x *FakeServer) handlePacket(connection *Connection, packet []byte) error {
 	x.lastConn = connection
 	x.mu.Unlock()
 	clear(plain)
+	if x.config.ConcurrentHandlers {
+		x.wg.Add(1)
+		go func() {
+			defer x.wg.Done()
+			defer clear(body)
+			if err := x.dispatch(connection, session, outer, body, handler); err != nil {
+				_ = connection.Close()
+			}
+		}()
+		return nil
+	}
 	err = x.dispatch(connection, session, outer, body, handler)
 	clear(body)
 	return err
@@ -699,6 +717,20 @@ func (x *FakeServer) dispatch(connection *Connection, session [8]byte, outer uin
 	case 0x62d6b459:
 		x.Acks.Add(1)
 		return nil
+	case 0xb921bd04:
+		if len(body) != 8 {
+			return ErrEncrypted
+		}
+		count := binary.LittleEndian.Uint32(body[4:])
+		if count < 1 || count > 64 {
+			return ErrEncrypted
+		}
+		now := int32(time.Now().Unix())
+		salts := make([]any, count)
+		for i := range salts {
+			salts[i] = tl.Dynamic{Name: "future_salt", Fields: map[string]any{"valid_since": now + int32(i)*1800, "valid_until": now + int32(i+1)*1800, "salt": int64(binary.LittleEndian.Uint64(x.currentSalt()))}}
+		}
+		return x.sendDynamic(connection, session, tl.Dynamic{Name: "future_salts", Fields: map[string]any{"req_msg_id": int64(outer), "now": now, "salts": salts}})
 	case 0x7abe77ec, constructorPingDelayDisconnect:
 		if len(body) < 12 {
 			return nil
@@ -762,7 +794,7 @@ func (x *FakeServer) dispatch(connection *Connection, session [8]byte, outer uin
 		return x.sendDynamic(connection, session, response)
 	}
 	if x.FloodOnce.Swap(false) {
-		payload, err := gtgschema.BuiltinSchema().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
+		payload, err := tlschema.Builtin().Encode(tl.Dynamic{Name: "rpc_error", Fields: map[string]any{
 			"error_code":    int32(420),
 			"error_message": "FLOOD_WAIT_1",
 		}})
@@ -825,14 +857,14 @@ func (x *FakeServer) dispatch(connection *Connection, session [8]byte, outer uin
 			"unique_id":    int64(0),
 			"server_salt":  int64(binary.LittleEndian.Uint64(salt[:])),
 		}}
-		encoded, encodeErr := gtgschema.BuiltinSchema().Encode(sessionCreated)
+		encoded, encodeErr := tlschema.Builtin().Encode(sessionCreated)
 		if encodeErr != nil {
 			return encodeErr
 		}
 		messages = append([][]byte{encoded}, messages...)
 	}
 	if x.ContainerOnce.Swap(false) || len(messages) > 1 {
-		return x.send(connection, session, fakeContainer(messages))
+		return x.send(connection, session, x.makeContainer(messages))
 	}
 	return x.send(connection, session, result)
 }
@@ -845,7 +877,7 @@ func (x *FakeServer) currentSalt() []byte {
 }
 
 func (x *FakeServer) sendDynamic(connection *Connection, session [8]byte, value tl.Dynamic) error {
-	body, err := gtgschema.BuiltinSchema().Encode(value)
+	body, err := tlschema.Builtin().Encode(value)
 	if err != nil {
 		return err
 	}
@@ -854,11 +886,14 @@ func (x *FakeServer) sendDynamic(connection *Connection, session [8]byte, value 
 }
 
 func (x *FakeServer) send(connection *Connection, session [8]byte, body []byte) error {
+	x.sendMu.Lock()
+	defer x.sendMu.Unlock()
 	x.mu.Lock()
 	box := x.box
 	salt := x.salt
 	x.seq++
 	seq := x.seq
+	msgID := x.ids.next(time.Now()) | 1
 	x.mu.Unlock()
 	if box == nil {
 		return ErrFake
@@ -866,7 +901,7 @@ func (x *FakeServer) send(connection *Connection, session [8]byte, body []byte) 
 	payload := make([]byte, 32+len(body))
 	copy(payload[:8], salt[:])
 	copy(payload[8:16], session[:])
-	binary.LittleEndian.PutUint64(payload[16:24], x.ids.next(time.Now()))
+	binary.LittleEndian.PutUint64(payload[16:24], msgID)
 	binary.LittleEndian.PutUint32(payload[24:28], seq)
 	binary.LittleEndian.PutUint32(payload[28:32], uint32(len(body)))
 	copy(payload[32:], body)
@@ -879,19 +914,20 @@ func (x *FakeServer) send(connection *Connection, session [8]byte, body []byte) 
 	return connection.WritePacket(packet)
 }
 
-func fakeContainer(messages [][]byte) []byte {
+func (x *FakeServer) makeContainer(messages [][]byte) []byte {
 	out := make([]byte, 8, 8+sumContainerSizes(messages))
 	binary.LittleEndian.PutUint32(out[:4], constructorMessageContainer)
 	binary.LittleEndian.PutUint32(out[4:8], uint32(len(messages)))
-	ids := messageIDs{}
+	x.mu.Lock()
 	for _, item := range messages {
 		header := make([]byte, 16)
-		binary.LittleEndian.PutUint64(header[:8], ids.next(time.Now()))
+		binary.LittleEndian.PutUint64(header[:8], x.ids.next(time.Now())|1)
 		binary.LittleEndian.PutUint32(header[8:12], 0)
 		binary.LittleEndian.PutUint32(header[12:16], uint32(len(item)))
 		out = append(out, header...)
 		out = append(out, item...)
 	}
+	x.mu.Unlock()
 	return out
 }
 
@@ -918,39 +954,39 @@ func fakeUnwrap(value tl.Dynamic) tl.Dynamic {
 }
 
 func fakeDefaultResult(name string) ([]byte, error) {
-	schema := gtgschema.BuiltinSchema()
+	s := tlschema.Builtin()
 	if name == "users.getUsers" {
 		return fakeUserVector(42)
 	}
 	if name == "auth.importBotAuthorization" {
-		user, err := fakeDynamic(schema, "user")
+		user, err := fakeDynamic(s, "user")
 		if err != nil {
 			return nil, err
 		}
 		user.Fields["id"] = int64(42)
-		authorization, err := fakeDynamic(schema, "auth.authorization")
+		authorization, err := fakeDynamic(s, "auth.authorization")
 		if err != nil {
 			return nil, err
 		}
 		authorization.Fields["user"] = user
-		return schema.Encode(authorization)
+		return s.Encode(authorization)
 	}
-	declaration, ok := schema.Declaration(name)
+	declaration, ok := s.Declaration(name)
 	if !ok {
 		return nil, ErrFake
 	}
 	if declaration.Function {
-		value, err := fakeBoxed(schema, declaration.Result, 0)
+		value, err := fakeBoxed(s, declaration.Result, 0)
 		if err != nil {
 			return nil, err
 		}
-		return schema.Encode(value)
+		return s.Encode(value)
 	}
-	value, err := fakeDynamic(schema, name)
+	value, err := fakeDynamic(s, name)
 	if err != nil {
 		return nil, err
 	}
-	return schema.Encode(value)
+	return s.Encode(value)
 }
 
 func FakeDefaultResult(name string) ([]byte, error) {
@@ -958,7 +994,7 @@ func FakeDefaultResult(name string) ([]byte, error) {
 }
 
 func FakeDynamic(name string, overrides map[string]any) (tl.Dynamic, error) {
-	value, err := fakeDynamic(gtgschema.BuiltinSchema(), name)
+	value, err := fakeDynamic(tlschema.Builtin(), name)
 	if err != nil {
 		return tl.Dynamic{}, err
 	}
@@ -994,13 +1030,13 @@ func FakeUpdateNewMessage(id int32, userID int64, text string) (tl.Dynamic, erro
 }
 
 func fakeUserVector(id int64) ([]byte, error) {
-	schema := gtgschema.BuiltinSchema()
-	user, err := fakeDynamic(schema, "user")
+	s := tlschema.Builtin()
+	user, err := fakeDynamic(s, "user")
 	if err != nil {
 		return nil, err
 	}
 	user.Fields["id"] = id
-	encoded, err := schema.Encode(user)
+	encoded, err := s.Encode(user)
 	if err != nil {
 		return nil, err
 	}

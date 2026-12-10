@@ -69,7 +69,7 @@ func newStore(cacheDir string) (*schema.DesktopStore, error) {
 func validateOptions(allowLower bool) schema.ValidateOptions {
 	return schema.ValidateOptions{
 		BuiltinLayer: schema.BuiltinLayer(),
-		BuiltinDecls: len(schema.BuiltinSchema().Declarations()),
+		BuiltinDecls: len(schema.Builtin().Declarations()),
 		AllowLower:   allowLower,
 	}
 }
@@ -110,7 +110,7 @@ func runDiff(cacheDir string) error {
 	if err != nil {
 		return err
 	}
-	report := schema.DiffSchemas(cacheSchema, schema.BuiltinSchema())
+	report := schema.DiffSchemas(cacheSchema, schema.Builtin())
 	report.CacheLayer = bundle.Meta.Layer
 	report.BuiltinLayer = schema.BuiltinLayer()
 	fmt.Println(report.Summary())

@@ -283,31 +283,41 @@ func InputMediaFromMessage(value *Message) (tl.Dynamic, error) {
 }
 
 func SendMediaRequest(peer tl.Dynamic, value *Message, media tl.Dynamic, randomID int64) tl.Dynamic {
-	fields := map[string]any{"peer": peer, "media": media, "random_id": randomID}
+	fields := map[string]any{
+		"flags":     int32(0),
+		"peer":      peer,
+		"media":     media,
+		"message":   "",
+		"random_id": randomID,
+	}
+	var flags int32
 	if value != nil {
+		var ents *[]any
 		if value.Kind == KindText {
 			fields["message"] = string(value.Text)
-			if entities := entitiesToTL(value.Entities); entities != nil {
-				fields["entities"] = *entities
-			}
+			ents = entitiesToTL(value.Entities)
 		} else {
 			fields["message"] = string(value.Caption)
-			if entities := entitiesToTL(value.CaptionEntities); entities != nil {
-				fields["entities"] = *entities
-			}
+			ents = entitiesToTL(value.CaptionEntities)
+		}
+		if ents != nil {
+			fields["entities"] = *ents
+			flags |= 1 << 3
 		}
 		if reply := replyToTL(value.Reply); reply != nil {
-			fields["reply_to"] = reply
+			fields["reply_to"] = *reply
+			flags |= 1 << 0
 		}
 		if value.Silent {
 			fields["silent"] = true
+			flags |= 1 << 5
 		}
 	}
+	fields["flags"] = flags
 	return tl.Dynamic{Name: "messages.sendMedia", Fields: fields}
 }
 
 func SendMultiMediaRequest(peer tl.Dynamic, messages []Message, randomIDs []int64) tl.Dynamic {
-	fields := map[string]any{"peer": peer}
 	items := make([]any, 0, len(messages))
 	for index := range messages {
 		media, err := InputMediaFromMessage(&messages[index])
@@ -315,34 +325,48 @@ func SendMultiMediaRequest(peer tl.Dynamic, messages []Message, randomIDs []int6
 			continue
 		}
 		item := map[string]any{
+			"flags":     int32(0),
 			"media":     media,
 			"random_id": randomIDs[index],
 			"message":   string(messages[index].Caption),
 		}
 		if entities := entitiesToTL(messages[index].CaptionEntities); entities != nil {
+			item["flags"] = int32(1 << 0)
 			item["entities"] = *entities
 		}
 		items = append(items, tl.Dynamic{Name: "inputSingleMedia", Fields: item})
 	}
-	fields["multi_media"] = items
+	fields := map[string]any{
+		"flags":       int32(0),
+		"peer":        peer,
+		"multi_media": items,
+	}
 	if len(messages) > 0 && messages[0].Reply != nil {
 		if reply := replyToTL(messages[0].Reply); reply != nil {
-			fields["reply_to"] = reply
+			fields["reply_to"] = *reply
+			fields["flags"] = int32(1 << 0)
 		}
 	}
 	return tl.Dynamic{Name: "messages.sendMultiMedia", Fields: fields}
 }
 
 func ForwardMessagesRequest(fromPeer, toPeer tl.Dynamic, id int64, randomID int64) tl.Dynamic {
-	return tl.Dynamic{Name: "messages.forwardMessages", Fields: map[string]any{
-		"from_peer":   fromPeer,
-		"to_peer":     toPeer,
-		"id":          []any{int32(id)},
-		"random_id":   []any{randomID},
-		"drop_author": true,
-	}}
+	return tl.Dynamic{
+		Name: "messages.forwardMessages",
+		Fields: map[string]any{
+			"flags":       int32(1 << 11),
+			"drop_author": true,
+			"from_peer":   fromPeer,
+			"to_peer":     toPeer,
+			"id":          []any{int32(id)},
+			"random_id":   []any{randomID},
+		},
+	}
 }
 
 func GetMessagesRequest(id int64) tl.Dynamic {
-	return tl.Dynamic{Name: "messages.getMessages", Fields: map[string]any{"id": []any{int32(id)}}}
+	return tl.Dynamic{
+		Name:   "messages.getMessages",
+		Fields: map[string]any{"id": []any{int32(id)}},
+	}
 }

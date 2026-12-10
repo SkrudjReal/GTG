@@ -32,8 +32,6 @@ import (
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/session"
 	"github.com/i-execute/GTG/tl"
-	"github.com/i-execute/GTG/turbo"
-	"github.com/i-execute/GTG/turbo/tgdial"
 	"github.com/i-execute/GTG/updates"
 )
 
@@ -149,7 +147,6 @@ func pause() {
 
 func main() {
 	stepsFlag := flag.String("steps", "L1", "comma separated steps to run")
-	turboFlag := flag.Bool("turbo", false, "run the L14 turbo lanes step")
 	waitOwner := flag.Duration("wait-owner", 300*time.Second, "owner wait window for L3")
 	ownerWait := flag.Duration("owner-wait", 10*time.Minute, "owner wait window for L10")
 	l10Transport := flag.String("l10-transport", "both", "L10 transport: bot, mt or both")
@@ -191,9 +188,6 @@ func main() {
 	want := map[string]bool{}
 	for _, name := range strings.Split(*stepsFlag, ",") {
 		want[strings.ToUpper(strings.TrimSpace(name))] = true
-	}
-	if *turboFlag {
-		want["L14"] = true
 	}
 
 	var bc *botapi.Client
@@ -328,9 +322,6 @@ func main() {
 	if want["L13"] {
 		runL13(context.Background(), rep, bc, live, vaultPath, *mediaDirFlag)
 	}
-	if want["L14"] {
-		runL14(context.Background(), rep, live, vaultPath)
-	}
 
 	fmt.Println("== SUMMARY ==")
 	for _, step := range orderedSteps(want) {
@@ -343,7 +334,7 @@ func main() {
 }
 
 func orderedSteps(want map[string]bool) []string {
-	all := []string{"S1", "U1", "U2", "U2Q", "U2C", "U2R", "X1", "X2", "X3", "W1", "PY1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13", "L14"}
+	all := []string{"S1", "U1", "U2", "U2Q", "U2C", "U2R", "X1", "X2", "X3", "W1", "PY1", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "L9", "L10", "L11", "L12", "L13"}
 	result := make([]string, 0, len(all))
 	for _, step := range all {
 		if want[step] {
@@ -357,7 +348,7 @@ func harvestUserPeerFromDifference(ctx context.Context, connection *client.Clien
 	if wanted == 0 {
 		return session.Peer{}, false
 	}
-	stateValue, err := connection.Call(ctx, reqUpdateState())
+	stateValue, err := connection.Call(ctx, dynUpdatesGetState())
 	if err != nil {
 		return session.Peer{}, false
 	}
@@ -369,7 +360,7 @@ func harvestUserPeerFromDifference(ctx context.Context, connection *client.Clien
 	if stored := int32(account.Updates.PTS) - 1; stored > 0 && stored < base {
 		base = stored
 	}
-	request := reqGetDifference(base, date, qts)
+	request := dynUpdatesGetDifference(base, date, qts)
 	value, err := connection.Call(ctx, request)
 	if err != nil {
 		return session.Peer{}, false
@@ -444,7 +435,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 	rep.add("W1", "dial", pass, fmt.Sprintf("dc=%d websocket dial ok", dc), time.Since(start))
 
 	start = time.Now()
-	value, err := connection.Call(ctx, reqHelpGetConfig())
+	value, err := connection.Call(ctx, dynHelpGetConfig())
 	_ = connection.Close()
 	if err != nil {
 		rep.add("W1", "getConfig", fail, errDetail(err), time.Since(start))
@@ -463,7 +454,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		rep.add("W1", "after-reconnect", fail, errDetail(err), time.Since(start))
 		return
 	}
-	value, err = connection.Call(ctx, reqHelpGetConfig())
+	value, err = connection.Call(ctx, dynHelpGetConfig())
 	if err != nil {
 		_ = connection.Close()
 		rep.add("W1", "after-reconnect", fail, errDetail(err), time.Since(start))
@@ -502,7 +493,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		return
 	}
 	start = time.Now()
-	send := reqSendMessage(inputPeerUser(peer), "gtg-live W1 websocket", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	send := dynSendMessage(inputPeerUser(peer), "gtg-live W1 websocket", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
 	value, err = connection.Call(ctx, send)
 	if err != nil {
 		rep.add("W1", "send", fail, errDetail(err), time.Since(start))
@@ -526,7 +517,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 
 	start = time.Now()
 	edited := "gtg-live W1 websocket edited"
-	edit := reqEditMessage(inputPeerUser(peer), int32(messageID), edited)
+	edit := dynEditMessage(inputPeerUser(peer), int32(messageID), edited)
 	if _, err := connection.Call(ctx, edit); err != nil {
 		rep.add("W1", "edit", fail, errDetail(err), time.Since(start))
 		return
@@ -546,7 +537,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		return
 	}
 	start = time.Now()
-	request := reqGetDifference(pts, int32(account.Updates.Date), int32(account.Updates.QTS))
+	request := dynUpdatesGetDifference(pts, int32(account.Updates.Date), int32(account.Updates.QTS))
 	value, err = connection.Call(ctx, request)
 	if err != nil {
 		rep.add("W1", "difference", fail, errDetail(err), time.Since(start))
@@ -967,7 +958,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	appliedLayer := applySchemaToClient(connection, vaultPath, schemaOverride, rep, "L2")
 
 	start = time.Now()
-	value, err := connection.Call(ctx, reqHelpGetConfig())
+	value, err := connection.Call(ctx, dynHelpGetConfig())
 	if err != nil {
 		rep.add("L2", "getConfig", fail, errDetail(err), time.Since(start))
 		return
@@ -1016,7 +1007,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 				rep.add("L2", "migrate", fail, fmt.Sprintf("dc %d dial %s", target, errDetail(err)), time.Since(start))
 				return
 			}
-			if value, cfgErr := connection.Call(ctx, reqHelpGetConfig()); cfgErr == nil {
+			if value, cfgErr := connection.Call(ctx, dynHelpGetConfig()); cfgErr == nil {
 				if parsed, list, parsedOK := parseConfigValue(value); parsedOK {
 					if parsed > 0 {
 						dcID = parsed
@@ -1038,8 +1029,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 
 	start = time.Now()
-	self := reqInputUserSelf()
-	request := reqGetUsers(self)
+	request := dynUsersGetUsersSelf()
 	value, err = connection.Call(ctx, request)
 	if err != nil {
 		rep.add("L2", "getUsers", fail, errDetail(err), time.Since(start))
@@ -1150,8 +1140,7 @@ func runL5(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	defer connection.Close()
-	self := reqInputUserSelf()
-	request := reqGetUsers(self)
+	request := dynUsersGetUsersSelf()
 	value, err := connection.Call(ctx, request)
 	if err != nil {
 		rep.add("L5", "restore-getUsers", fail, errDetail(err), time.Since(start))
@@ -1188,8 +1177,7 @@ func runL6(ctx context.Context, rep *report, live bool, vaultPath string) {
 		rep.add("L6", "bad-salt-dial", fail, errDetail(err), time.Since(start))
 		return
 	}
-	self := reqInputUserSelf()
-	request := reqGetUsers(self)
+	request := dynUsersGetUsersSelf()
 	if _, err := connection.Call(ctx, request); err != nil {
 		_ = connection.Close()
 		rep.add("L6", "bad_server_salt", fail, errDetail(err), time.Since(start))
@@ -1302,7 +1290,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 	rep.add(step, "dial", pass, "obfuscated init through proxy ok", time.Since(start))
 
 	start = time.Now()
-	value, err := connection.Call(ctx, reqHelpGetConfig())
+	value, err := connection.Call(ctx, dynHelpGetConfig())
 	if err != nil {
 		_ = connection.Close()
 		rep.add(step, "getConfig", fail, errDetail(err), time.Since(start))
@@ -1329,7 +1317,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 		var random [8]byte
 		if _, err := rand.Read(random[:]); err == nil && rep.msgs < 20 {
 			start = time.Now()
-			send := reqSendMessage(inputPeerUser(peer), "gtg-live proxy", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+			send := dynSendMessage(inputPeerUser(peer), "gtg-live proxy", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
 			value, err = connection.Call(ctx, send)
 			if err != nil {
 				rep.add(step, "send", fail, errDetail(err), time.Since(start))
@@ -1346,7 +1334,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 
 					start = time.Now()
 					edited := "gtg-live proxy edited"
-					edit := reqEditMessage(inputPeerUser(peer), int32(messageID), edited)
+					edit := dynEditMessage(inputPeerUser(peer), int32(messageID), edited)
 					if _, err := connection.Call(ctx, edit); err != nil {
 						rep.add(step, "edit", fail, errDetail(err), time.Since(start))
 					} else {
@@ -1379,7 +1367,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 		rep.add(step, "after-reconnect", fail, errDetail(err), time.Since(start))
 		return
 	}
-	value, err = connection.Call(ctx, reqHelpGetConfig())
+	value, err = connection.Call(ctx, dynHelpGetConfig())
 	if err != nil {
 		_ = connection.Close()
 		rep.add(step, "after-reconnect", fail, errDetail(err), time.Since(start))
@@ -1392,7 +1380,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 		rep.add(step, "difference", skip, "vault updates state empty", 0)
 	} else {
 		start = time.Now()
-		request := reqGetDifference(pts, date, qts)
+		request := dynUpdatesGetDifference(pts, date, qts)
 		value, err = connection.Call(ctx, request)
 		if err != nil {
 			rep.add(step, "difference", fail, errDetail(err), time.Since(start))
@@ -1460,7 +1448,7 @@ func recordSelfFingerprint(ctx context.Context, conn *client.Client, vaultPath s
 		return err
 	}
 	var current *authorizationFingerprint
-	for _, raw := range dynList(res.Fields["authorizations"]) {
+	for _, raw := range dynList(res.Value().Fields["authorizations"]) {
 		dyn, ok := dynDynamic(raw)
 		if !ok {
 			continue
@@ -1771,14 +1759,10 @@ func deleteAPIName(peer session.Peer) string {
 // channels.deleteMessages.
 func deleteMessage(ctx context.Context, connection *client.Client, peer session.Peer, messageID int64) error {
 	if peer.Kind == "channel" {
-		remove := reqChannelDeleteMessages(tl.Dynamic{Name: "inputChannel", Fields: map[string]any{
-			"channel_id":  peer.ID,
-			"access_hash": peer.AccessHash,
-		}}, int32(messageID))
-		_, err := connection.Call(ctx, remove)
+		_, err := connection.Call(ctx, dynChannelsDeleteMessages(peer.ID, peer.AccessHash, []any{int32(messageID)}))
 		return err
 	}
-	remove := reqDeleteMessages(true, int32(messageID))
+	remove := dynDeleteMessages(true, []any{int32(messageID)})
 	_, err := connection.Call(ctx, remove)
 	return err
 }
@@ -1820,7 +1804,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 			rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
 			return
 		}
-		stateValue, err := connection.Call(ctx, reqUpdateState())
+		stateValue, err := connection.Call(ctx, dynUpdatesGetState())
 		_ = connection.Close()
 		if err != nil {
 			rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
@@ -1888,7 +1872,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 	defer poll.Close()
 	for time.Now().Before(deadline) && !resultPeer.found {
-		request := reqGetDifference(state.PTS, state.Date, state.QTS)
+		request := dynUpdatesGetDifference(state.PTS, state.Date, state.QTS)
 		value, callErr := poll.Call(ctx, request)
 		if callErr != nil {
 			_ = poll.Close()
@@ -1985,7 +1969,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 				state.Seq = int32(nextSeq)
 			}
 		case "updates.differenceTooLong":
-			stateValue, stateErr := poll.Call(ctx, reqUpdateState())
+			stateValue, stateErr := poll.Call(ctx, dynUpdatesGetState())
 			if stateErr == nil {
 				if nextPTS, nextQTS, nextDate, nextSeq, ok := updateStateFields(stateValue); ok {
 					state = session.Updates{PTS: nextPTS, QTS: nextQTS, Seq: nextSeq, Date: nextDate}
@@ -2013,7 +1997,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 	rep.add("L3", "wait", pass, fmt.Sprintf("updateNewMessage user=%d", resultPeer.peer.ID), time.Since(start))
 	if refresh, refreshErr := client.Dial(ctx, config); refreshErr == nil {
-		if stateValue, stateErr := refresh.Call(ctx, reqUpdateState()); stateErr == nil {
+		if stateValue, stateErr := refresh.Call(ctx, dynUpdatesGetState()); stateErr == nil {
 			if pts, qts, date, seq, ok := updateStateFields(stateValue); ok {
 				state = session.Updates{PTS: pts, QTS: qts, Seq: seq, Date: date}
 				rep.add("L7", "getState", pass, fmt.Sprintf("pts=%d date=%d saved", pts, date), 0)
@@ -2047,7 +2031,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 		rep.add("L7", "after-restart", fail, errDetail(err), time.Since(start))
 		return
 	}
-	request := reqGetDifference(state.PTS, state.Date, state.QTS)
+	request := dynUpdatesGetDifference(state.PTS, state.Date, state.QTS)
 	value, err := restart.Call(ctx, request)
 	_ = restart.Close()
 	if err != nil {
@@ -2081,7 +2065,7 @@ func runL7(ctx context.Context, rep *report, live bool, vaultPath string) {
 		rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
 		return
 	}
-	stateValue, err := connection.Call(ctx, reqUpdateState())
+	stateValue, err := connection.Call(ctx, dynUpdatesGetState())
 	_ = connection.Close()
 	if err != nil {
 		rep.add("L7", "getState", fail, errDetail(err), time.Since(start))
@@ -2110,7 +2094,7 @@ func runL7(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	defer restart.Close()
-	request := reqGetDifference(state.PTS, state.Date, state.QTS)
+	request := dynUpdatesGetDifference(state.PTS, state.Date, state.QTS)
 	value, err := restart.Call(ctx, request)
 	if err != nil {
 		rep.add("L7", "after-restart", fail, errDetail(err), time.Since(start))
@@ -2147,7 +2131,7 @@ func runL4(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	start := time.Now()
-	send := reqSendMessage(inputPeerUser(peer), "gtg-live L4 mtproto", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	send := dynSendMessage(inputPeerUser(peer), "gtg-live L4 mtproto", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
 	value, err := connection.Call(ctx, send)
 	if err != nil {
 		rep.add("L4", "send", fail, errDetail(err), time.Since(start))
@@ -2171,7 +2155,7 @@ func runL4(ctx context.Context, rep *report, live bool, vaultPath string) {
 
 	start = time.Now()
 	edited := "gtg-live L4 edited"
-	edit := reqEditMessage(inputPeerUser(peer), int32(messageID), edited)
+	edit := dynEditMessage(inputPeerUser(peer), int32(messageID), edited)
 	if _, err := connection.Call(ctx, edit); err != nil {
 		rep.add("L4", "edit", fail, errDetail(err), time.Since(start))
 		return
@@ -2227,7 +2211,7 @@ func runL8(ctx context.Context, rep *report, live bool, vaultPath string) {
 	fileID := int64(fileRaw[0])<<56 | int64(fileRaw[1])<<48 | int64(fileRaw[2])<<40 | int64(fileRaw[3])<<32 | int64(fileRaw[4])<<24 | int64(fileRaw[5])<<16 | int64(fileRaw[6])<<8 | int64(fileRaw[7])
 	digest := md5.Sum(payload)
 	start := time.Now()
-	part := reqSaveFilePart(fileID, 0, payload)
+	part := dynSaveFilePart(fileID, 0, payload)
 	if _, err := connection.Call(ctx, part); err != nil {
 		rep.add("L8", "saveFilePart", fail, errDetail(err), time.Since(start))
 		return
@@ -2257,7 +2241,7 @@ func runL8(ctx context.Context, rep *report, live bool, vaultPath string) {
 		return
 	}
 	start = time.Now()
-	send := reqSendMedia(inputPeerUser(peer), media, "gtg-live L8 file", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	send := dynSendMedia(inputPeerUser(peer), media, "gtg-live L8 file", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
 	value, err := connection.Call(ctx, send)
 	if err != nil {
 		rep.add("L8", "sendMedia", fail, errDetail(err), time.Since(start))
@@ -2292,7 +2276,7 @@ func runL8(ctx context.Context, rep *report, live bool, vaultPath string) {
 		"file_reference": fileReference,
 		"thumb_size":     "",
 	}}
-	fetch := reqGetFile(location, int64(0), 1<<20)
+	fetch := dynUploadGetFile(location, 0, 1<<20)
 	fetched, err := connection.Call(ctx, fetch)
 	if err != nil {
 		rep.add("L8", "getFile", fail, errDetail(err), time.Since(start))
@@ -2413,7 +2397,7 @@ func runL9(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 		rep.add("L9", "mtproto-echo", fail, errDetail(seedErr), 0)
 		return
 	}
-	seedValue, seedCallErr := seedConn.Call(ctx, reqUpdateState())
+	seedValue, seedCallErr := seedConn.Call(ctx, dynUpdatesGetState())
 	_ = seedConn.Close()
 	if seedCallErr == nil {
 		if pts, qts, date, seq, okFields := updateStateFields(seedValue); okFields {
@@ -2471,7 +2455,7 @@ func runL9(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 	}
 	sendMT := func(callCtx context.Context, message *runtime.Message) error {
 		if message.Kind == runtime.KindText {
-			request := reqSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), echoRandom())
+			request := dynSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), echoRandom())
 			_, err := managed.Call(callCtx, request)
 			return err
 		}
@@ -2890,7 +2874,7 @@ func l10Capture(dir, transport string, message *runtime.Message, sequence int) {
 	}
 	if message.Media != nil && message.Media.Source.Name != "" {
 		sanitized := sanitizeMTValue(message.Media.Source)
-		if encoded, err := schema.BuiltinSchema().Encode(sanitized); err == nil {
+		if encoded, err := schema.Builtin().Encode(sanitized); err == nil {
 			entry["media_tl_hex"] = hex.EncodeToString(encoded)
 		}
 	}
@@ -3224,7 +3208,7 @@ func runL10MT(ctx context.Context, rep *report, vaultPath string, wait time.Dura
 			return nil
 		}
 		if message.Kind == runtime.KindText {
-			request := reqSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), echoRandom())
+			request := dynSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), echoRandom())
 			if response, sendErr := managed.Call(handlerCtx, request); sendErr == nil {
 				result = "sendtext"
 				_ = response
@@ -3488,7 +3472,7 @@ func runL11(ctx context.Context, rep *report, bc *botapi.Client, live bool, vaul
 										rep.bump(1)
 									}
 								} else if message.Kind == runtime.KindText {
-									request := reqSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), time.Now().UnixNano())
+									request := dynSendMessage(inputPeerUser(peer), "echo(mt): "+message.Text.String(), time.Now().UnixNano())
 									if _, callErr := managed.Call(handlerCtx, request); callErr == nil {
 										rep.bump(1)
 									}
@@ -3698,11 +3682,11 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 					read += n
 				}
 				callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-				_, err := managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:chunk]))
+				_, err := managed.Call(callCtx, dynSaveBigFilePart(fileID, part, totalParts, buffer[:chunk]))
 				cancel()
 				if err != nil {
 					callCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
-					_, err = managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:chunk]))
+					_, err = managed.Call(callCtx, dynSaveBigFilePart(fileID, part, totalParts, buffer[:chunk]))
 					cancel()
 				}
 				if err != nil {
@@ -3734,11 +3718,11 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 
 	media := tl.Dynamic{Name: "inputMediaUploadedDocument", Fields: map[string]any{
 		"flags":      int32(0),
-		"file":       reqInputFileBig(0, 0, ""),
+		"file":       dynInputFileBig(0, 0, ""),
 		"mime_type":  "application/octet-stream",
 		"attributes": []any{},
 	}}
-	media.Fields["file"] = reqInputFileBig(fileID, totalParts, label+".bin")
+	media.Fields["file"] = dynInputFileBig(fileID, totalParts, label+".bin")
 	message := &runtime.Message{Kind: runtime.KindDocument, Media: &runtime.Media{Kind: runtime.KindDocument, Document: &runtime.DocumentMedia{}}}
 	sendRequest := runtime.SendMediaRequest(inputPeerUser(peer), message, media, time.Now().UnixNano())
 	response, err := managed.Call(ctx, sendRequest)
@@ -3750,10 +3734,10 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 		return false, false, "send: no document in response"
 	}
 	defer func() {
-		_, _ = managed.Call(context.Background(), reqDeleteMessages(true, int32(sent.ID)))
+		_, _ = managed.Call(context.Background(), dynDeleteMessages(true, []any{int32(sent.ID)}))
 	}()
 
-	location := reqInputDocumentFileLocation(sent.Media.Document.ID, sent.Media.Document.AccessHash, sent.Media.Document.FileReference)
+	location := dynInputDocLocation(sent.Media.Document.ID, sent.Media.Document.AccessHash, sent.Media.Document.FileReference)
 	chunkCount := int((size + l12PartSize - 1) / l12PartSize)
 	downloaded := make([]byte, size)
 	downCh := make(chan int, chunkCount)
@@ -3770,11 +3754,11 @@ func l12Transfer(ctx context.Context, rep *report, managed *client.Managed, peer
 			for index := range downCh {
 				offset := int64(index) * l12PartSize
 				callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-				value, err := managed.Call(callCtx, reqGetFile(location, offset, 512*1024))
+				value, err := managed.Call(callCtx, dynUploadGetFile(location, offset, 512*1024))
 				cancel()
 				if err != nil {
 					callCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
-					value, err = managed.Call(callCtx, reqGetFile(location, offset, 512*1024))
+					value, err = managed.Call(callCtx, dynUploadGetFile(location, offset, 512*1024))
 					cancel()
 				}
 				if err != nil {
@@ -3959,7 +3943,7 @@ func runLoginWithStep(ctx context.Context, rep *report, live bool, phone, code, 
 	})
 	userID := int64(0)
 	if err == nil {
-		if items, ok := selfValue.Fields["items"].([]any); ok && len(items) > 0 {
+		if items, ok := selfValue.Value().Fields["items"].([]any); ok && len(items) > 0 {
 			if user, isDyn := items[0].(tl.Dynamic); isDyn {
 				userID, _ = dynInt64(user.Fields["id"])
 			}
@@ -4057,9 +4041,9 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 			rep.add("U2", "exportToken", fail, errDetail(err), time.Since(start))
 			return
 		}
-		switch value.Name {
+		switch value.Value().Name {
 		case "auth.loginToken":
-			token, _ := value.Fields["token"].([]byte)
+			token, _ := value.Value().Fields["token"].([]byte)
 			if len(token) == 0 {
 				rep.add("U2", "exportToken", fail, "empty token", time.Since(start))
 				return
@@ -4071,7 +4055,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 				rep.add("U2", "qr-token", pass, "link printed, waiting for scan", time.Since(start))
 			}
 		case "auth.loginTokenMigrateTo":
-			target, _ := value.Fields["dc_id"].(int32)
+			target, _ := value.Value().Fields["dc_id"].(int32)
 			endpoint, ok := dcEndpoint(productionDCs, target)
 			if !ok {
 				rep.add("U2", "migrate", fail, fmt.Sprintf("dc %d endpoint missing", target), time.Since(start))
@@ -4092,7 +4076,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 			}
 			rep.add("U2", "migrate", pass, fmt.Sprintf("moved to dc%d", target), time.Since(start))
 		case "auth.loginTokenSuccess":
-			authorization, _ := value.Fields["authorization"].(tl.Dynamic)
+			authorization, _ := value.Value().Fields["authorization"].(tl.Dynamic)
 			user, _ := authorization.Fields["user"].(tl.Dynamic)
 			userID, _ := user.Fields["id"].(int64)
 			if userID == 0 {
@@ -4128,7 +4112,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 			rep.add("U2", "fingerprint", pass, "test session fingerprint recorded", time.Since(start))
 			return
 		default:
-			rep.add("U2", "exportToken", fail, "unexpected result "+value.Name, time.Since(start))
+			rep.add("U2", "exportToken", fail, "unexpected result "+value.Value().Name, time.Since(start))
 			return
 		}
 		select {
@@ -4210,7 +4194,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		if err != nil {
 			return tl.Dynamic{}, err
 		}
-		return res, nil
+		return res.Value(), nil
 	}
 
 	exported, err := exportOnce()
@@ -4246,7 +4230,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		})
 		userID := int64(0)
 		if err == nil {
-			items, _ := selfRes.Fields["items"].([]any)
+			items, _ := selfRes.Value().Fields["items"].([]any)
 			if len(items) > 0 {
 				user, _ := items[0].(tl.Dynamic)
 				userID, _ = user.Fields["id"].(int64)
@@ -4330,12 +4314,12 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 				rep.add(step, "importToken", fail, errDetail(err), time.Since(start))
 				return
 			}
-			if res.Name == "auth.loginTokenSuccess" {
+			if res.Value().Name == "auth.loginTokenSuccess" {
 				rep.add(step, "migrate", pass, fmt.Sprintf("moved to dc%d and token imported", target), time.Since(start))
 				_ = save()
 				return
 			}
-			rep.add(step, "migrate", fail, "import returned "+res.Name, time.Since(start))
+			rep.add(step, "migrate", fail, "import returned "+res.Value().Name, time.Since(start))
 			return
 		case "auth.loginToken":
 			// token still pending; poll shortly
@@ -4455,7 +4439,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		return
 	}
 	selfID := int64(0)
-	if items, ok := selfValue.Fields["items"].([]any); ok && len(items) > 0 {
+	if items, ok := selfValue.Value().Fields["items"].([]any); ok && len(items) > 0 {
 		if user, ok := items[0].(tl.Dynamic); ok {
 			selfID, _ = dynInt64(user.Fields["id"])
 		}
@@ -4489,7 +4473,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		rep.add(step, "source-authorizations", fail, errDetail(err), time.Since(start))
 		return
 	}
-	candidates := matchAuthorizationFingerprint(dynList(srcAuths.Fields["authorizations"]), fp)
+	candidates := matchAuthorizationFingerprint(dynList(srcAuths.Value().Fields["authorizations"]), fp)
 	if len(candidates) != 1 {
 		_ = srcConn.Close()
 		reason := fmt.Sprintf("refusing to revoke: %d source authorizations match the test fingerprint (want exactly 1) — nothing done", len(candidates))
@@ -4594,7 +4578,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "getSelf", fail, errDetail(err), time.Since(start))
 		return
 	}
-	items, itemsOK := selfValue.Fields["items"].([]any)
+	items, itemsOK := selfValue.Value().Fields["items"].([]any)
 	var selfID int64
 	if itemsOK && len(items) > 0 {
 		if user, isDyn := items[0].(tl.Dynamic); isDyn {
@@ -4615,10 +4599,10 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		return
 	}
 	dcCount := 0
-	if list, ok := configValue.Fields["dc_options"].([]any); ok {
+	if list, ok := configValue.Value().Fields["dc_options"].([]any); ok {
 		dcCount = len(list)
 	}
-	rep.add("U1", "getConfig", pass, fmt.Sprintf("name=%s dc_options=%d", configValue.Name, dcCount), time.Since(start))
+	rep.add("U1", "getConfig", pass, fmt.Sprintf("name=%s dc_options=%d", configValue.Value().Name, dcCount), time.Since(start))
 
 	stateValue, err := conn.Invoke(ctx, "updates.getState", client.Params{})
 	if err != nil {
@@ -4626,7 +4610,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "getState", fail, errDetail(err), time.Since(start))
 		return
 	}
-	pts, qts, date, seq, parsed := updateStateFields(stateValue)
+	pts, qts, date, seq, parsed := updateStateFields(stateValue.Value())
 	if !parsed {
 		_ = conn.Close()
 		rep.add("U1", "getState", fail, "state rejected", time.Since(start))
@@ -4681,7 +4665,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "difference", fail, errDetail(err), time.Since(start))
 		return
 	}
-	rep.add("U1", "difference", pass, "result="+difference.Name, time.Since(start))
+	rep.add("U1", "difference", pass, "result="+difference.Value().Name, time.Since(start))
 
 	wanted, wantedOK := chatRawID(rep.chat)
 	if !wantedOK {
@@ -4700,7 +4684,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "dialogs", fail, errDetail(dialogsErr), time.Since(start))
 		return
 	}
-	dialogsDynamic := dialogsValue
+	dialogsDynamic := dialogsValue.Value()
 	dialogCount := len(dynList(dialogsDynamic.Fields["dialogs"]))
 	var ownerPeer session.Peer
 	ownerFound := false
@@ -4739,7 +4723,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		return
 	}
 	start = time.Now()
-	send := reqSendMessage(inputPeerUser(ownerPeer), "gtg-live U1 probe", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
+	send := dynSendMessage(inputPeerUser(ownerPeer), "gtg-live U1 probe", int64(random[0])<<56|int64(random[1])<<48|int64(random[2])<<40|int64(random[3])<<32|int64(random[4])<<24|int64(random[5])<<16|int64(random[6])<<8|int64(random[7]))
 	sendValue, sendErr := conn.Call(ctx, send)
 	if sendErr != nil {
 		rep.add("U1", "send", fail, errDetail(sendErr), time.Since(start))
@@ -4758,7 +4742,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 
 	start = time.Now()
 	edited := "gtg-live U1 probe edited"
-	edit := reqEditMessage(inputPeerUser(ownerPeer), int32(messageID), edited)
+	edit := dynEditMessage(inputPeerUser(ownerPeer), int32(messageID), edited)
 	if _, editErr := conn.Call(ctx, edit); editErr != nil {
 		rep.add("U1", "edit", fail, errDetail(editErr), time.Since(start))
 	} else {
@@ -4768,7 +4752,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	stateValue2, stateErr := conn.Invoke(ctx, "updates.getState", client.Params{})
 	echoPTS, echoQTS, echoDate := int32(pts), int32(qts), int32(date)
 	if stateErr == nil {
-		if p, q, d, _, ok := updateStateFields(stateValue2); ok {
+		if p, q, d, _, ok := updateStateFields(stateValue2.Value()); ok {
 			echoPTS, echoQTS, echoDate = p, q, d
 		}
 	}
@@ -4785,11 +4769,11 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 			time.Sleep(5 * time.Second)
 			continue
 		}
-		if ownerEchoFromDifference(diffValue, wanted) {
+		if ownerEchoFromDifference(diffValue.Value(), wanted) {
 			echoFound = true
 			break
 		}
-		if nextPTS, nextQTS, nextDate, ok := differenceState(diffValue); ok {
+		if nextPTS, nextQTS, nextDate, ok := differenceState(diffValue.Value()); ok {
 			echoPTS, echoQTS, echoDate = nextPTS, nextQTS, nextDate
 		}
 		time.Sleep(4 * time.Second)
@@ -4872,11 +4856,11 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 					return
 				}
 				callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-				_, err := managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:read]))
+				_, err := managed.Call(callCtx, dynSaveBigFilePart(fileID, part, totalParts, buffer[:read]))
 				cancel()
 				if err != nil {
 					callCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
-					_, err = managed.Call(callCtx, reqSaveBigFilePart(fileID, part, totalParts, buffer[:read]))
+					_, err = managed.Call(callCtx, dynSaveBigFilePart(fileID, part, totalParts, buffer[:read]))
 					cancel()
 				}
 				if err != nil {
@@ -4903,7 +4887,7 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 
 	media := tl.Dynamic{Name: "inputMediaUploadedDocument", Fields: map[string]any{
 		"flags":      int32(0),
-		"file":       reqInputFileBig(fileID, totalParts, filepath.Base(path)),
+		"file":       dynInputFileBig(fileID, totalParts, filepath.Base(path)),
 		"mime_type":  "application/gzip",
 		"attributes": []any{},
 	}}
@@ -4916,41 +4900,7 @@ func runSendFile(ctx context.Context, live bool, vaultPath, path, chatType strin
 	if sent == nil {
 		return errors.New("send: no message in response")
 	}
-	var check tl.Dynamic
-	messageRef := tl.Dynamic{Name: "inputMessageID", Fields: map[string]any{"id": int32(sent.ID)}}
-	if peer.Kind == "channel" {
-		fetch := reqChannelGetMessages(tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}, messageRef)
-		check, err = managed.Call(ctx, fetch)
-	} else {
-		fetch := reqGetMessages(messageRef)
-		check, err = managed.Call(ctx, fetch)
-	}
-	if err != nil {
-		return fmt.Errorf("confirm: %w", err)
-	}
-	confirmed := false
-	for _, item := range dynList(check.Fields["messages"]) {
-		if message, ok := dynDynamic(item); ok {
-			if id, _ := dynInt64(message.Fields["id"]); id == sent.ID {
-				confirmed = true
-			}
-		}
-	}
-	if !confirmed {
-		return errors.New("confirm: message not found via getMessages")
-	}
-	fmt.Printf("SENT message_id=%d chat=%d size=%d confirmed\n", sent.ID, sent.Chat.ID, size)
-	if peer.Kind == "channel" {
-		remove := reqChannelDeleteMessages(tl.Dynamic{Name: "inputChannel", Fields: map[string]any{"channel_id": peer.ID, "access_hash": peer.AccessHash}}, int32(sent.ID))
-		_, err = managed.Call(ctx, remove)
-	} else {
-		remove := reqDeleteMessages(true, int32(sent.ID))
-		_, err = managed.Call(ctx, remove)
-	}
-	if err != nil {
-		return fmt.Errorf("delete: %w", err)
-	}
-	fmt.Printf("DELETED message_id=%d\n", sent.ID)
+	fmt.Printf("SENT message_id=%d chat=%d size=%d\n", sent.ID, sent.Chat.ID, size)
 	return nil
 }
 
@@ -5152,7 +5102,7 @@ func runL13(ctx context.Context, rep *report, bc *botapi.Client, live bool, vaul
 		for index := 0; index < parts; index++ {
 			startAt := index * chunk
 			endAt := min(startAt+chunk, len(data))
-			part := reqSaveFilePart(fileID, int32(index), data[startAt:endAt])
+			part := dynSaveFilePart(fileID, int32(index), data[startAt:endAt])
 			if _, partErr := connection.Call(ctx, part); partErr != nil {
 				return tl.Dynamic{}, false
 			}
@@ -5164,7 +5114,7 @@ func runL13(ctx context.Context, rep *report, bc *botapi.Client, live bool, vaul
 			"md5_checksum": hex.EncodeToString(digest[:]),
 		}}, true
 	}
-	mtTextID := mtCall("mt-text", reqSendMessage(inputPeerFor(peer), "gtg-live L13 mt text", randID()))
+	mtTextID := mtCall("mt-text", dynSendMessage(inputPeerFor(peer), "gtg-live L13 mt text", randID()))
 	if file, okFile := uploadFile(filepath.Join(mediaDir, "black.jpg")); okFile {
 		photoMedia := tl.Dynamic{Name: "inputMediaUploadedPhoto", Fields: map[string]any{
 			"flags": int32(0), "file": file,
@@ -5278,7 +5228,7 @@ func runPY1Export(ctx context.Context, rep *report, live bool, userVaultPath, ou
 		rep.add(step, "getSelf", fail, errDetail(getSelfErr), time.Since(start))
 		return
 	}
-	if items, ok := selfValue.Fields["items"].([]any); ok && len(items) > 0 {
+	if items, ok := selfValue.Value().Fields["items"].([]any); ok && len(items) > 0 {
 		if user, ok := items[0].(tl.Dynamic); ok {
 			userID, _ = dynInt64(user.Fields["id"])
 			isBot, _ = user.Fields["bot"].(bool)
@@ -5308,142 +5258,4 @@ func runPY1Export(ctx context.Context, rep *report, live bool, userVaultPath, ou
 		return
 	}
 	rep.add(step, "export", pass, fmt.Sprintf("pyrogram string written (user_id=%d, dc=%d, api_id=%d, is_bot=%v, test=%v)", filled.UserID, filled.DCID, filled.APIID, filled.Kind == session.BotAccount, filled.Test), time.Since(start))
-}
-
-func runL14(ctx context.Context, rep *report, live bool, vaultPath string) {
-	config, account, _, _, ok := liveVaultConfig(rep, "L14", vaultPath, live)
-	if !ok {
-		return
-	}
-	apiHash := os.Getenv("GTG_API_HASH")
-	apiID, err := strconv.Atoi(os.Getenv("GTG_API_ID"))
-	if err != nil || apiID <= 0 {
-		rep.add("L14", "config", fail, "GTG_API_ID", 0)
-		return
-	}
-	peer, found := targetPeer(account, rep.chat)
-	if !found {
-		rep.add("L14", "peer", skip, "no peer in vault, run L3 first", 0)
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Minute)
-	defer cancel()
-	connection, err := client.Dial(ctx, config)
-	if err != nil {
-		rep.add("L14", "dial", fail, errDetail(err), 0)
-		return
-	}
-	defer connection.Close()
-	endpoints := map[int32]string{}
-	for _, dc := range account.DCs {
-		if dc.Address != "" && dc.Port != 0 {
-			endpoints[dc.ID] = tgdial.Endpoint(dc.Address, dc.Port)
-		}
-	}
-	const size = 64 << 20
-	payload := make([]byte, size)
-	if _, err := rand.Read(payload); err != nil {
-		rep.add("L14", "payload", fail, errDetail(err), 0)
-		return
-	}
-	wantSum := sha256.Sum256(payload)
-	sumBefore := hex.EncodeToString(wantSum[:])
-	var fileRaw [8]byte
-	if _, err := rand.Read(fileRaw[:]); err != nil {
-		rep.add("L14", "file-id", fail, errDetail(err), 0)
-		return
-	}
-	fileID := int64(binary.BigEndian.Uint64(fileRaw[:]))
-	if fileID < 0 {
-		fileID = -fileID
-	}
-	partCount := int32((size + turbo.DefaultPartSize - 1) / turbo.DefaultPartSize)
-	dialer := tgdial.New(connection, apiID, []byte(apiHash), endpoints, tgdial.Options{BigFile: true, TotalPart: partCount, SourceDC: account.DCID, FallbackKey: config.AuthKey, SourceSalt: config.ServerSalt, SourceTime: config.TimeOffset, BotToken: rep.token})
-	fileDC, err := dialer.ResolveFileDC(ctx)
-	if err != nil {
-		rep.add("L14", "dc", fail, errDetail(err), 0)
-		return
-	}
-	if _, ok := endpoints[fileDC]; !ok {
-		rep.add("L14", "dc", fail, "no endpoint for file dc", 0)
-		return
-	}
-	start := time.Now()
-	if _, err := turbo.Upload(ctx, dialer, turbo.UploadTarget{DC: fileDC, FileID: fileID, Data: payload}, turbo.Options{Lanes: 1, MaxFlood: 30 * time.Second, MaxRetries: 6}); err != nil {
-		rep.add("L14", "upload-1ln", fail, errDetail(err), time.Since(start))
-		return
-	}
-	single := time.Since(start)
-	rep.add("L14", "upload-1ln", pass, fmt.Sprintf("%d MiB one lane", size>>20), single)
-	start = time.Now()
-	if _, err := turbo.Upload(ctx, dialer, turbo.UploadTarget{DC: fileDC, FileID: fileID, Data: payload}, turbo.Options{Lanes: turbo.MaxLanes, MaxFlood: 30 * time.Second, MaxRetries: 6}); err != nil {
-		rep.add("L14", "upload-Nln", fail, errDetail(err), time.Since(start))
-		return
-	}
-	multi := time.Since(start)
-	rep.add("L14", "upload-Nln", pass, fmt.Sprintf("%d MiB %d lanes", size>>20, turbo.MaxLanes), multi)
-	rep.add("L14", "lanes", pass, fmt.Sprintf("1 lane %v vs %d lanes %v", single.Round(time.Millisecond), turbo.MaxLanes, multi.Round(time.Millisecond)), 0)
-	if rep.msgs >= 20 {
-		rep.add("L14", "send", skip, "message budget reached", 0)
-		return
-	}
-	media := tgdial.UploadedFileFields(fileID, partCount, "gtg-turbo.bin", "application/octet-stream", true)
-	var random [8]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		rep.add("L14", "send", fail, errDetail(err), 0)
-		return
-	}
-	start = time.Now()
-	send := reqSendMedia(inputPeerUser(peer), media, "gtg-turbo lanes", int64(binary.BigEndian.Uint64(random[:])))
-	value, err := connection.Call(ctx, send)
-	if err != nil {
-		rep.add("L14", "send", fail, errDetail(err), time.Since(start))
-		return
-	}
-	rep.msgs++
-	message, ok := findNewMessage(value)
-	if !ok {
-		rep.add("L14", "send", fail, "updateNewMessage missing", time.Since(start))
-		return
-	}
-	messageID, _ := dynInt64(message.Fields["id"])
-	mediaValue, ok := dynDynamic(message.Fields["media"])
-	if !ok {
-		rep.add("L14", "send", fail, "media missing", time.Since(start))
-		return
-	}
-	document, ok := dynDynamic(mediaValue.Fields["document"])
-	if !ok {
-		rep.add("L14", "send", fail, "document missing", time.Since(start))
-		return
-	}
-	docID, _ := dynInt64(document.Fields["id"])
-	docAccess, _ := dynInt64(document.Fields["access_hash"])
-	fileReference, _ := document.Fields["file_reference"].([]byte)
-	rep.add("L14", "send", pass, fmt.Sprintf("document %d MiB sent", size>>20), time.Since(start))
-	ref, err := tgdial.DocumentRef(docID, docAccess, fileReference)
-	if err != nil {
-		rep.add("L14", "ref", fail, errDetail(err), 0)
-		return
-	}
-	start = time.Now()
-	got, _, err := turbo.Download(ctx, dialer, turbo.DownloadTarget{DC: fileDC, Ref: ref, Size: size}, turbo.Options{Lanes: turbo.MaxLanes, MaxFlood: 30 * time.Second, MaxRetries: 6})
-	if err != nil {
-		rep.add("L14", "download", fail, errDetail(err), time.Since(start))
-		return
-	}
-	rep.add("L14", "download", pass, fmt.Sprintf("%d MiB %d lanes", size>>20, turbo.MaxLanes), time.Since(start))
-	gotSum := sha256.Sum256(got)
-	if hex.EncodeToString(gotSum[:]) != sumBefore {
-		rep.add("L14", "sha256", fail, "digest mismatch", 0)
-		return
-	}
-	rep.add("L14", "sha256", pass, "match "+sumBefore[:16], 0)
-	if messageID != 0 {
-		if removeErr := deleteMessage(ctx, connection, peer, messageID); removeErr != nil {
-			rep.note("L14 delete skipped: " + errDetail(removeErr))
-		} else {
-			rep.add("L14", "delete", pass, "message deleted", 0)
-		}
-	}
 }

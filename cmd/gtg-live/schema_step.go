@@ -17,7 +17,7 @@ func schemaCacheDir(vaultPath string) string {
 func schemaValidateOptions() schema.ValidateOptions {
 	return schema.ValidateOptions{
 		BuiltinLayer: schema.BuiltinLayer(),
-		BuiltinDecls: schema.BuiltinDeclarations(),
+		BuiltinDecls: len(schema.Builtin().Declarations()),
 	}
 }
 
@@ -25,8 +25,8 @@ func resolveSchema(ctx context.Context, vaultPath, modeOverride string, refresh 
 	dir := schemaCacheDir(vaultPath)
 	mode := schema.ModeFromDirOr(dir, modeOverride)
 	if mode == schema.ModePinned {
-		return &schema.Accepted{Schema: schema.BuiltinSchema(), Layer: schema.BuiltinLayer()},
-			schema.Report{Layer: schema.BuiltinLayer(), BuiltinLayer: schema.BuiltinLayer(), Declarations: schema.BuiltinDeclarations(), CRCRatio: 1}, mode, nil
+		return &schema.Accepted{Schema: schema.Builtin(), Registry: schema.BuiltinRegistry(), Layer: schema.BuiltinLayer()},
+			schema.Report{Layer: schema.BuiltinLayer(), BuiltinLayer: schema.BuiltinLayer(), Declarations: len(schema.Builtin().Declarations()), CRCRatio: 1}, mode, nil
 	}
 	store, err := schema.NewDesktop(schema.DesktopOptions{Dir: dir})
 	if err != nil {
@@ -45,7 +45,7 @@ func resolveSchema(ctx context.Context, vaultPath, modeOverride string, refresh 
 	if err != nil {
 		return nil, report, mode, err
 	}
-	merged, err := schema.Merge(cacheSchema, schema.BuiltinSchema())
+	merged, err := schema.Merge(cacheSchema, schema.Builtin())
 	if err != nil {
 		return nil, report, mode, err
 	}
@@ -78,7 +78,7 @@ func runS1(ctx context.Context, rep *report, vaultPath, modeOverride string) {
 		if storeErr == nil {
 			if bundle, loadErr := store.Load(); loadErr == nil {
 				if cacheSchema, buildErr := schema.BuildSchema(bundle.API, bundle.MTProto); buildErr == nil {
-					diff := schema.DiffSchemas(cacheSchema, schema.BuiltinSchema())
+					diff := schema.DiffSchemas(cacheSchema, schema.Builtin())
 					diff.CacheLayer = bundle.Meta.Layer
 					diff.BuiltinLayer = schema.BuiltinLayer()
 					detail += " | " + diff.Summary()

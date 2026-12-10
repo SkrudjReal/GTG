@@ -1,5 +1,24 @@
 # Project state
 
+## arch-v2 — unified zero-codegen MTProto 2.0 architecture & live -404 closure (2026-12-10)
+
+- Объединены наработки zero-codegen `arch-v2` (встроенные `.tl`, `tlpack`, `views`, `BuildAny`/`InvokeAny`, публичный bootstrap/DC resolver, transfer lanes) и MTProto 2.0 / continuous stream / codec-hardening / `api.ObjectClient` на ветке `arch-v2`.
+- **Закрыт корневой дефект транспортного `-404` на продакшн DC Telegram (`core/mtproto.go`)**:
+  - `SealInPlace` формировал случайный padding в диапазоне `[12, 1024]`, попадая в `padding == 1024` с вероятностью `1/64` (~1.56%/пакет). Постфрейминговая диагностика (`DiagSnapshot`) поймала точный кадр на DC2 (`plain=48`, `cipher=1096` → `padding=1024`), после которого DC через 1 RTT возвращал `transport status -404`.
+  - Исходящий padding ограничен `[12, 256]` (выравнивание по 16 байт, как в официальных клиентах Telegram); приём по-прежнему допускает `[12, 1024]`. Добавлен регрессионный тест `TestMTProtoSealInPlacePaddingBounds`.
+- **Ключевые архитектурные изменения**:
+  - `internal/bootstrap`: удалён legacy MTProto 1.0 (`legacy.go`), внедрён MTProto 2.0 `packetBox`, непрерывный `Stream` (до 128 параллельных RPC, writer-side control barrier перед шифрованием и аллокацией `msg_id`/`seq_no`, батчинг `msgs_ack` до 64, min-heap replay window 4096, `sentIDRing` для коррекции часов, `DiagSnapshot`, race-safe `wsConn`).
+  - `schema`/`tl`/`tlpack`: транзакционный `FetchCandidate` (валидация + компиляция до записи в кэш), `schema.Loader`, строгая валидация флагов/дубликатов, универсальные `!X`-результаты, безопасный `BuildAny` (точный `int64` через `int64`/десятичные строки/`json.Number`, отказ от небезопасных `float64` вне `±(2^53-1)` и циклов).
+  - `client`/`api`/`views`: атомарный неизменяемый `SchemaSnapshot`, single-copy `ObjectResult`, вызов `OnUpdate` строго вне блокировки соединения, generation-based параллельный `Managed`, `api.ObjectClient`.
+  - `client/transfer.go`: потоковый `TurboUpload` без неограниченного `io.ReadAll`, валидация размеров частей и лимита `MaxParts`, раздельные `ConnectionsPerDC`/`InFlightPerConnection`, полная CDN-ветка (`CTRCDN` AES-256-CTR + `VerifyCDNPart` SHA-256 + `cdnFileReuploadNeeded` + `getCdnFileHashes`, `ErrCDNHashMismatch`).
+- **Живая проверка на продакшн Telegram DC2 (с `-race`, бот-сессия, временный стенд удалён)**:
+  - `schema.Resolve(ModeTrack)`: Layer 237 (`decls=2756`, 0 предупреждений) — PASS.
+  - DH-хендшейк MTProto 2.0 DC2, single-flight, continuous single-flight — PASS.
+  - Continuous multiplexed soak: 30 раундов × 6 параллельных RPC + 10 ping = **489 кадров за 8.68 с** — **0 ошибок `-404`, 0 гонок**.
+  - `Managed` 8-way параллельный RPC — PASS (79 ms).
+  - Multiplexed `TurboUpload` (2×2, 1 MiB) — PASS (338 ms, 2.96 MiB/s).
+  - WebSocket `/apiws` DC2 MTProto 2.0 continuous 4-way параллельный RPC + ping — PASS.
+
 ## ЦЕЛЬ (постоянная, 2026-12-10, владелец)
 
 Либа = укреплённый форпост Telegram: даже при CVE/вредоносном сервере атакующий
@@ -1134,6 +1153,71 @@ force-push, no tags by agent.
   plain, unknown). Tests green (tlpack, client incl. e2e fake, views).
   Next: migrate updates -> auth -> api -> runtime onto InvokeObject +
   views, then delete typed paths; optional `gtg gen views` deferred.
+- Stages 4.2–7 complete (2026-12-10, `arch-v2` dynamic-first):
+  - **Embedded schema + tlpack builders**: embedded Layer 236 `.tl` snapshots
+    (`schema/builtin_api.tl`, `builtin_mtproto.tl`, `builtin_wire.tl`) via
+    `//go:embed` in `schema/builtin.go`; `schema.Resolve` (`ModePinned`,
+    `ModeTrack`, `ModeOffline`, rollback/fallback) compiles `*tlpack.Registry`
+    directly (~20 ms). Added `tlpack.Registry.Build`, `BuildAny`,
+    `ObjectToDynamic`, `DynamicToObject`; fixed `tlpack.DecodeResult` to decode
+    `rpc_error` cleanly on `Vector<...>` methods; fixed `client/object.go`
+    borrowed-slice zeroing under `clearMessages`.
+  - **Constructors & protocol views**: `views/constructors.go` (30+ schema-driven
+    constructors for peers, init/config, auth/2FA/QR, messaging, updates,
+    upload/download, MTProto service — zero hardcoded constructor hashes) and
+    `views/protocol.go` (`Config`, `DCOption`, `SentCode`, `Authorization`,
+    `LoginToken`, `ExportedAuthorization`, `AccountPassword`, `UpdatesState`,
+    `UpdatesDifference`, `UploadFile`).
+  - **Client schema & full lifecycle**: per-client atomic `schema` + `registry`
+    + `layer` slots (`SetSchema`, `SetRegistry`, `SyncSchema`); `Client` and
+    `Managed` migrated off `internal/tlgen` and `telegram/typed`; `Managed`
+    adds `Connect` (with optional auto-schema sync), `CallObject`,
+    `InvokeObject`, `InvokeAny`, `AuthorizeBot`, `GetMeUser`, `GetConfig`,
+    `ExportAuthorization`, `OnUpdate` push delivery, `PollPush`, WebSocket
+    target support, and `RunLifecycle` (keepalive + exponential reconnect
+    backoff + hooks, `goleak` verified).
+  - **Stage 4T — Parallel turbo file transfer lanes**: `client/transfer.go`
+    (`TurboUpload`, `TurboDownload`, `TurboDownloadBytes`, `TransferOptions`)
+    with N parallel authorized MTProto lane connections, strided chunks
+    (`saveFilePart` / `saveBigFilePart` / `upload.getFile`), automatic
+    cross-DC `FILE_MIGRATE_X` + `auth.exportAuthorization` /
+    `auth.importAuthorization`, SHA-256 verification, and `goleak`-clean
+    shutdown.
+  - **Consumer migration & Stage 5 deletion**: migrated `internal/bootstrap`,
+    `entities`, `updates`, `auth` (+ QR login), `api`, `runtime`, `html`,
+    `tl`, `tlpack`, root `gtg` (supporting both MTProto and BotAPI),
+    `cmd/gtg`, and `cmd/gtg-live`. Deleted `telegram/` (40 generated typed
+    packages + `types_generated.go` + `tltyped`), `internal/tlgen/` (5.2 MiB),
+    and `scripts/oracle-dump/`. Fixed Windows parallel lockfile contention in
+    `session/store.go` and `vault/file_windows.go`, plus `GOARCH=386` guards
+    in `core/`.
+  - **Stage 6 & 7 verification**: `.github/workflows/schema-update.yml`
+    switched to manual `workflow_dispatch` refreshing embedded `.tl` snapshots.
+    Tree shrank 12.00 MiB -> 3.71 MiB (-69.1%), Go lines 297,182 -> 61,938
+    (-79.2%, 0 generated TL lines), packages 83 -> 41, cold `go build -p 1 ./...`
+    wall 41.64 s. `gofmt`, `go vet`, `go vet -asmdecl ./core`, `go test ./...`,
+    12/12 examples, 6/6 `CGO_ENABLED=0` cross-builds, and 2.83M fuzz execs all
+    green; clean-room & secret scans 0 hits.
+  - **Live production verification (2026-12-10, `arch-v2`)**:
+    - Added public `client.CreateAuthKey`, `client.HandshakeCount`, and
+      `client.DCMapResolver` (`client/bootstrap.go`) so external modules no
+      longer need `internal/bootstrap` for DH handshakes or DC migration.
+    - Auto-schema `schema.Resolve(ModeTrack)` fetched live Layer 237 upstream
+      (`decls=2756, crc=0.769`, over embedded Layer 236) and compiled cleanly.
+    - Bot API live: `getMe`, `sendMessage` -> `editMessageText` -> `deleteMessage`,
+      `sendDocument` + `getFile` + `Download` (SHA-256 exact match) + cleanup PASS.
+    - MTProto Bot live (Layer 237): DH handshake DC2, `Connect`, `help.getConfig`
+      (`dc_options=19`), `auth.importBotAuthorization`, `GetMeUser` matching Bot API,
+      vault save/restore (0 handshakes) + forced `bad_server_salt` auto-recovery,
+      `RunLifecycle` keepalive + disconnect recovery, WebSocket `/apiws` live PASS.
+    - MTProto User live (DC2, Layer 237): zero-handshake session connect, `GetMeUser`,
+      `contacts.resolveUsername` + `entities.Cache.IngestObject`, user -> bot
+      `messages.sendMessage`, bot `updates.getDifference` delivery, bot MTProto
+      `send` -> `edit` -> `delete(revoke)` PASS.
+    - Parallel Turbo Lanes live (4 lanes × 512 KiB, 2 MiB): `TurboUpload` (480 ms,
+      4.17 MiB/s) + `TurboDownloadBytes` (704 ms, 2.84 MiB/s, SHA-256 exact match),
+      test messages cleaned up PASS.
+
 - Stage 4.2 slice B — package `updates` migrated to the dynamic core:
   engine + fetcher speak tlpack.Object (ObjectCaller.CallObject interface,
   difference/state parsing via object accessors, updateNewMessage synthesis

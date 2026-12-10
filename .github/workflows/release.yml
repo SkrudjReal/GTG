@@ -21,6 +21,9 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.4'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: build distribution
         run: sh scripts/build-dist.sh
       - uses: actions/upload-artifact@v4

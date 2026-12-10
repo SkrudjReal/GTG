@@ -8,22 +8,22 @@ import (
 	"strings"
 
 	"github.com/i-execute/GTG/core"
-	"github.com/i-execute/GTG/tlpack"
+	"github.com/i-execute/GTG/tl"
 )
 
 var ErrFlow = errors.New("gtg: invalid authorization flow request")
 
-type ObjectCaller interface {
-	CallObject(ctx context.Context, name string, fields map[string]tlpack.Value) (*tlpack.Object, error)
+type Caller interface {
+	Call(context.Context, tl.Dynamic) (tl.Dynamic, error)
 }
 
 type Flow struct {
-	call    ObjectCaller
+	call    Caller
 	apiID   int32
 	apiHash []byte
 }
 
-func NewFlow(call ObjectCaller, apiID int, apiHash []byte) (*Flow, error) {
+func NewFlow(call Caller, apiID int, apiHash []byte) (*Flow, error) {
 	if call == nil || apiID <= 0 || apiID > math.MaxInt32 || len(apiHash) == 0 {
 		return nil, ErrFlow
 	}
@@ -40,131 +40,164 @@ func (x *Flow) Close() {
 	x.apiID = 0
 }
 
-func (x *Flow) SendCode(ctx context.Context, phone string) (*tlpack.Object, error) {
+func (x *Flow) SendCode(ctx context.Context, phone string) (tl.Dynamic, error) {
 	if x == nil || x.call == nil || !validPhone(phone) || len(x.apiHash) == 0 {
-		return nil, ErrFlow
+		return tl.Dynamic{}, ErrFlow
 	}
-	reg := tlpack.Current()
-	if reg == nil {
-		return nil, ErrFlow
-	}
-	settings, ok := reg.PlanByName("codeSettings")
-	if !ok {
-		return nil, ErrFlow
-	}
-	return x.call.CallObject(ctx, "auth.sendCode", map[string]tlpack.Value{
-		"phone_number": tlpack.VString(phone),
-		"api_id":       tlpack.VInt32(x.apiID),
-		"api_hash":     tlpack.VString(string(x.apiHash)),
-		"settings":     tlpack.VObject(tlpack.NewObject(settings)),
+	settings := tl.Dynamic{Name: "codeSettings", Fields: map[string]any{}}
+	return x.call.Call(ctx, tl.Dynamic{
+		Name: "auth.sendCode",
+		Fields: map[string]any{
+			"phone_number": phone,
+			"api_id":       x.apiID,
+			"api_hash":     string(x.apiHash),
+			"settings":     settings,
+		},
 	})
 }
 
-func (x *Flow) SignIn(ctx context.Context, phone, codeHash string, code []byte) (*tlpack.Object, error) {
+func (x *Flow) SignIn(ctx context.Context, phone, codeHash string, code []byte) (tl.Dynamic, error) {
 	if x == nil || x.call == nil || !validPhone(phone) || codeHash == "" || len(code) == 0 || len(code) > 128 {
-		return nil, ErrFlow
+		return tl.Dynamic{}, ErrFlow
 	}
 	copyCode := append([]byte(nil), code...)
 	defer clear(copyCode)
-	return x.call.CallObject(ctx, "auth.signIn", map[string]tlpack.Value{
-		"phone_number":    tlpack.VString(phone),
-		"phone_code_hash": tlpack.VString(codeHash),
-		"phone_code":      tlpack.VString(string(copyCode)),
+	text := string(copyCode)
+	return x.call.Call(ctx, tl.Dynamic{
+		Name: "auth.signIn",
+		Fields: map[string]any{
+			"flags":           int32(1),
+			"phone_number":    phone,
+			"phone_code_hash": codeHash,
+			"phone_code":      text,
+		},
 	})
 }
 
-func (x *Flow) SignUp(ctx context.Context, phone, codeHash, firstName, lastName string) (*tlpack.Object, error) {
+func (x *Flow) SignUp(ctx context.Context, phone, codeHash, firstName, lastName string) (tl.Dynamic, error) {
 	if x == nil || x.call == nil || !validPhone(phone) || codeHash == "" || strings.TrimSpace(firstName) == "" {
-		return nil, ErrFlow
+		return tl.Dynamic{}, ErrFlow
 	}
-	fields := map[string]tlpack.Value{
-		"phone_number":    tlpack.VString(phone),
-		"phone_code_hash": tlpack.VString(codeHash),
-		"first_name":      tlpack.VString(firstName),
-		"last_name":       tlpack.VString(lastName),
-	}
-	return x.call.CallObject(ctx, "auth.signUp", fields)
+	return x.call.Call(ctx, tl.Dynamic{
+		Name: "auth.signUp",
+		Fields: map[string]any{
+			"flags":           int32(0),
+			"phone_number":    phone,
+			"phone_code_hash": codeHash,
+			"first_name":      firstName,
+			"last_name":       lastName,
+		},
+	})
 }
 
-func (x *Flow) CheckPassword(ctx context.Context, password []byte) (*tlpack.Object, error) {
-	if x == nil || x.call == nil || len(password) == 0 {
-		return nil, ErrFlow
+func (x *Flow) ExportLoginToken(ctx context.Context, exceptIDs []int64) (tl.Dynamic, error) {
+	if x == nil || x.call == nil || len(x.apiHash) == 0 {
+		return tl.Dynamic{}, ErrFlow
 	}
-	account, err := x.call.CallObject(ctx, "account.getPassword", nil)
+	ids := make([]any, len(exceptIDs))
+	for i, id := range exceptIDs {
+		ids[i] = id
+	}
+	return x.call.Call(ctx, tl.Dynamic{
+		Name: "auth.exportLoginToken",
+		Fields: map[string]any{
+			"api_id":     x.apiID,
+			"api_hash":   string(x.apiHash),
+			"except_ids": ids,
+		},
+	})
+}
+
+func (x *Flow) ImportLoginToken(ctx context.Context, token []byte) (tl.Dynamic, error) {
+	if x == nil || x.call == nil || len(token) == 0 {
+		return tl.Dynamic{}, ErrFlow
+	}
+	return x.call.Call(ctx, tl.Dynamic{
+		Name:   "auth.importLoginToken",
+		Fields: map[string]any{"token": append([]byte(nil), token...)},
+	})
+}
+
+func (x *Flow) AcceptLoginToken(ctx context.Context, token []byte) (tl.Dynamic, error) {
+	if x == nil || x.call == nil || len(token) == 0 {
+		return tl.Dynamic{}, ErrFlow
+	}
+	return x.call.Call(ctx, tl.Dynamic{
+		Name:   "auth.acceptLoginToken",
+		Fields: map[string]any{"token": append([]byte(nil), token...)},
+	})
+}
+
+func (x *Flow) CheckPassword(ctx context.Context, password []byte) (tl.Dynamic, error) {
+	if x == nil || x.call == nil || len(password) == 0 {
+		return tl.Dynamic{}, ErrFlow
+	}
+	account, err := x.call.Call(ctx, tl.Dynamic{Name: "account.getPassword", Fields: map[string]any{}})
 	if err != nil {
-		return nil, err
+		return tl.Dynamic{}, err
 	}
 	parameters, err := passwordParameters(account)
 	if err != nil {
-		return nil, err
+		return tl.Dynamic{}, err
 	}
 	defer destroyParameters(&parameters)
 	private := make([]byte, len(parameters.Prime))
 	if _, err := rand.Read(private); err != nil {
 		clear(private)
-		return nil, err
+		return tl.Dynamic{}, err
 	}
 	defer clear(private)
 	copyPassword := append([]byte(nil), password...)
 	defer clear(copyPassword)
 	proof, err := core.BuildSRPProof(parameters, string(copyPassword), private)
 	if err != nil {
-		return nil, err
+		return tl.Dynamic{}, err
 	}
 	defer clear(proof.A)
-	reg := tlpack.Current()
-	if reg == nil {
-		return nil, ErrFlow
-	}
-	plan, ok := reg.PlanByName("inputCheckPasswordSRP")
-	if !ok {
-		return nil, ErrFlow
-	}
-	input := tlpack.NewObject(plan)
-	input.Set("srp_id", tlpack.VInt64(proof.ID))
 	m1 := append([]byte(nil), proof.M1[:]...)
 	defer clear(m1)
-	input.Set("A", tlpack.VBytes(append([]byte(nil), proof.A...)))
-	input.Set("M1", tlpack.VBytes(m1))
-	return x.call.CallObject(ctx, "auth.checkPassword", map[string]tlpack.Value{"password": tlpack.VObject(input)})
+	pubA := append([]byte(nil), proof.A...)
+	defer clear(pubA)
+	input := tl.Dynamic{
+		Name: "inputCheckPasswordSRP",
+		Fields: map[string]any{
+			"srp_id": proof.ID,
+			"A":      pubA,
+			"M1":     m1,
+		},
+	}
+	return x.call.Call(ctx, tl.Dynamic{
+		Name:   "auth.checkPassword",
+		Fields: map[string]any{"password": input},
+	})
 }
 
-func (x *Flow) LogOut(ctx context.Context) (*tlpack.Object, error) {
+func (x *Flow) LogOut(ctx context.Context) (tl.Dynamic, error) {
 	if x == nil || x.call == nil {
-		return nil, ErrFlow
+		return tl.Dynamic{}, ErrFlow
 	}
-	return x.call.CallObject(ctx, "auth.logOut", nil)
+	return x.call.Call(ctx, tl.Dynamic{Name: "auth.logOut", Fields: map[string]any{}})
 }
 
-func passwordParameters(value *tlpack.Object) (core.SRPParameters, error) {
-	if value == nil || value.Plan().Name != "account.password" {
+func passwordParameters(value tl.Dynamic) (core.SRPParameters, error) {
+	if value.Name != "account.password" {
 		return core.SRPParameters{}, ErrFlow
 	}
-	hasPassword := false
-	if flag, ok := value.Field("has_password"); ok {
-		hasPassword, _ = flag.True()
-	}
-	algoValue, hasAlgo := value.Field("current_algo")
-	srpBValue, hasB := value.Field("srp_B")
-	srpIDValue, hasID := value.Field("srp_id")
-	algo, algoOK := algoValue.Object()
-	srpB, bOK := srpBValue.Bytes()
-	srpID, idOK := srpIDValue.Int64()
-	if !hasPassword || !hasAlgo || !hasB || !hasID || !algoOK || !bOK || !idOK {
+	hasPassword, _ := value.Fields["has_password"].(bool)
+	algo, algoOK := value.Fields["current_algo"].(tl.Dynamic)
+	srpB, bOK := value.Fields["srp_B"].([]byte)
+	srpID, idOK := value.Fields["srp_id"].(int64)
+	if !hasPassword || !algoOK || !bOK || !idOK || len(srpB) == 0 {
 		return core.SRPParameters{}, ErrFlow
 	}
-	if algo.Plan().Name != "passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow" {
+	if algo.Name != "passwordKdfAlgoSHA256SHA256PBKDF2HMACSHA512iter100000SHA256ModPow" {
 		return core.SRPParameters{}, ErrFlow
 	}
-	gValue, hasG := algo.Field("g")
-	pValue, hasP := algo.Field("p")
-	salt1Value, hasSalt1 := algo.Field("salt1")
-	salt2Value, hasSalt2 := algo.Field("salt2")
-	g, gOK := gValue.Int32()
-	p, pOK := pValue.Bytes()
-	salt1, salt1OK := salt1Value.Bytes()
-	salt2, salt2OK := salt2Value.Bytes()
-	if !hasG || !hasP || !hasSalt1 || !hasSalt2 || !gOK || !pOK || !salt1OK || !salt2OK {
+	g, gOK := algo.Fields["g"].(int32)
+	p, pOK := algo.Fields["p"].([]byte)
+	salt1, s1OK := algo.Fields["salt1"].([]byte)
+	salt2, s2OK := algo.Fields["salt2"].([]byte)
+	if !gOK || !pOK || !s1OK || !s2OK {
 		return core.SRPParameters{}, ErrFlow
 	}
 	parameters := core.SRPParameters{

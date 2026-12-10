@@ -140,7 +140,15 @@ func (x *MTProto) SealInPlace(packet []byte, direction Direction) ([]byte, error
 	}
 	plaintextLength := len(packet) - 24
 	minimum := 12 + ((16 - (plaintextLength+12)&15) & 15)
-	count := (1024-minimum)/16 + 1
+	// Keep outbound random padding within [12, 256] bytes (aligned to 16):
+	// Telegram's production DCs reject padding == 1024 with transport status -404,
+	// and keeping outbound padding bounded to <=256 matches official clients while
+	// preserving full 12..1024 acceptance on decrypt.
+	const maxOutboundPadding = 256
+	count := (maxOutboundPadding-minimum)/16 + 1
+	if count < 1 {
+		count = 1
+	}
 	random, err := x.padding.uint32()
 	if err != nil {
 		return nil, ErrMTProtoPacket
