@@ -24,6 +24,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: install garble
+        run: go install mvdan.cc/garble@v0.18.0
       - name: build distribution
         run: sh scripts/build-dist.sh
       - uses: actions/upload-artifact@v4

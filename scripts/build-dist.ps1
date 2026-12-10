@@ -19,8 +19,8 @@ foreach ($target in $targets) {
         $env:CGO_ENABLED = '0'
         $env:GOOS = $goos
         $env:GOARCH = $goarch
-        go build -trimpath -ldflags='-s -w' -o $name "./cmd/$cmd"
-        if ($LASTEXITCODE -ne 0) { throw "go build failed for $name (exit $LASTEXITCODE)" }
+        garble -literals build -trimpath -ldflags='-s -w' -o $name "./cmd/$cmd"
+        if ($LASTEXITCODE -ne 0) { throw "garble build failed for $name (exit $LASTEXITCODE)" }
     }
 }
 Remove-Item Env:CGO_ENABLED, Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
