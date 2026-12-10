@@ -1,5 +1,19 @@
 # Project state
 
+## Этап 7 завершён (2026-12-10)
+
+tests-archive: ветка с 148 файлами (все тесты + core/testdata + runtime/testdata
++ RESTORE.md + manifest), восстановление проверено на чистом клоне (vet+тесты
+зелёные). restore-tests.sh/strip-tests.sh в scripts/, ci.yml накладывает архив
+после checkout во всех джобах. arch-v2 без тестов: build+vet чисто (f3f732b).
+Также: req.go догнал gitignore-ловушку (0a269ba). ARCHITECTURE-V2.md — таблица
+до/после + crypto agility/turbo/пост-квант/обфускация; docs/MIGRATION.md.
+
+HEAD: GTG arch-v2 f3f732b (после docs-коммита), GTG-bench 62696cb, ветка
+tests-archive 4e400cb. Далее: финальный отчёт владельцу и СТОП до указаний
+про main/теги.
+
+
 ## Этапы 5-6 завершены (2026-12-10)
 
 Этап 5: сгенерированный код удалён (internal/tlgen types+registry 166k строк,
