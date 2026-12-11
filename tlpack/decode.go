@@ -175,7 +175,7 @@ func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, aren
 	if !known {
 		return &UnknownError{ID: constructor, Path: []string{}, Raw: bounded(in.root)}
 	}
-	if obj.plan != plan {
+	if obj.plan != plan || obj.fieldMask == nil || len(obj.values) != len(plan.ops) {
 		// An alias can still hold the previous slice and its mask.
 		obj.initFields(plan, len(plan.ops))
 	} else {

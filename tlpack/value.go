@@ -286,6 +286,9 @@ func (o *Object) initFields(plan *Plan, n int) {
 }
 
 func (o *Object) setSlot(index int, value Value) {
+	if o.fieldMask == nil {
+		o.fieldMask = new(fieldMask)
+	}
 	if value.kind == KindInvalid {
 		o.values[index] = Value{}
 		if uint(index) < 64 && o.dirty != ^uint64(0) {
@@ -413,7 +416,7 @@ func (o *Object) Copy() *Object {
 		return out
 	}
 	out := NewObject(o.plan)
-	if len(o.values) <= 64 && o.dirty != 0 && o.dirty != ^uint64(0) {
+	if o.fieldMask != nil && len(o.values) <= 64 && o.dirty != 0 && o.dirty != ^uint64(0) {
 		out.dirty = o.dirty
 		for m := o.dirty; m != 0; m &= m - 1 {
 			idx := bits.TrailingZeros64(m)

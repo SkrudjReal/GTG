@@ -161,7 +161,7 @@ func (e *encoder) fields(obj *Object) error {
 	e.depth++
 	plan := obj.plan
 	var err error
-	if plan.singleFlagOrd >= 0 && obj.dirty != 0 && (obj.dirty&plan.optionalMask) == 0 {
+	if plan.singleFlagOrd >= 0 && obj.fieldMask != nil && obj.dirty != 0 && (obj.dirty&plan.optionalMask) == 0 {
 		// Fast path: no optional fields were set, so flags == 0 and all conditional ops are skipped.
 		for _, ord8 := range plan.zeroFlagOps {
 			ord := int(ord8)
