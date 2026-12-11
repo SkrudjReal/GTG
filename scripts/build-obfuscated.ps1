@@ -11,11 +11,17 @@ if (-not (Get-Command garble -ErrorAction SilentlyContinue)) {
 }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Set-Location $root
-garble -literals build -trimpath -o (Join-Path $out "gtg-live.exe") .\cmd\gtg-live
-if ($LASTEXITCODE -ne 0) { throw "garble build failed for gtg-live (exit $LASTEXITCODE)" }
-if (Test-Path .\cmd\gtg) {
-  garble -literals build -trimpath -o (Join-Path $out "gtg.exe") .\cmd\gtg
-  if ($LASTEXITCODE -ne 0) { throw "garble build failed for gtg (exit $LASTEXITCODE)" }
+$env:CGO_ENABLED = '0'
+$env:GOTOOLCHAIN = 'local'
+try {
+  garble -literals build -trimpath -ldflags='-s -w' -o (Join-Path $out "gtg-live.exe") .\cmd\gtg-live
+  if ($LASTEXITCODE -ne 0) { throw "garble build failed for gtg-live (exit $LASTEXITCODE)" }
+  if (Test-Path .\cmd\gtg) {
+    garble -literals build -trimpath -ldflags='-s -w' -o (Join-Path $out "gtg.exe") .\cmd\gtg
+    if ($LASTEXITCODE -ne 0) { throw "garble build failed for gtg (exit $LASTEXITCODE)" }
+  }
+} finally {
+  Remove-Item Env:CGO_ENABLED, Env:GOTOOLCHAIN -ErrorAction SilentlyContinue
 }
 if ((-not $NoHarden) -and ($env:GTG_BLA_HARDEN -ne '0')) {
   & (Join-Path $root "scripts\harden-bla.ps1") -TargetDir $out

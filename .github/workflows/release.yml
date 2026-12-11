@@ -24,10 +24,44 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: zero-trace scan
+        run: sh scripts/scan-traces.sh
+      - name: verify tests-archive with race detector
+        run: |
+          if git ls-remote --exit-code --heads origin tests-archive >/dev/null 2>&1; then
+            git fetch origin tests-archive --depth=1
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            tar --exclude='.git' --exclude='dist' -cf - . | tar -C "$tmp" -xf -
+            git archive origin/tests-archive | tar -C "$tmp" -xf -
+            (
+              cd "$tmp"
+              go vet -p 1 ./...
+              go vet -asmdecl ./core
+              GTG_KERNEL=purego go test -race -p 1 -count=1 ./core/...
+              go test -race -p 1 -count=1 ./...
+            )
+          else
+            go vet -p 1 ./...
+            go vet -asmdecl ./core
+          fi
       - name: install garble
         run: go install mvdan.cc/garble@v0.18.0
-      - name: build distribution
+      - name: build distribution (garble + BLA)
         run: sh scripts/build-dist.sh
+      - name: verify checksums and obfuscated binaries
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          for bin in dist/gtg-linux-amd64 dist/gtg-live-linux-amd64; do
+            [ -f "$bin" ] || continue
+            for pattern in 'api.telegram.org' '4ff9248ea6d2be566e492cc797e9a6ab' 'GTG_LIVE' 'i-execute' 'BEGIN RSA PRIVATE'; do
+              count=$(grep -c "$pattern" "$bin" 2>/dev/null || true)
+              if [ "$count" != "0" ]; then
+                printf 'unexpected plaintext pattern %s (%s hits) in %s\n' "$pattern" "$count" "$bin" >&2
+                exit 1
+              fi
+            done
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: dist

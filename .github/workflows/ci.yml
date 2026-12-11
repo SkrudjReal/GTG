@@ -31,6 +31,14 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.4'
+      - name: restore tests-archive when present
+        run: |
+          if git ls-remote --exit-code --heads origin tests-archive >/dev/null 2>&1; then
+            sh scripts/restore-tests.sh
+          else
+            echo 'tests-archive branch not present; running repository tests only'
+          fi
+      - run: GTG_KERNEL=purego go test -race -p 1 -count=1 ./core/...
       - run: sh scripts/test-essential.sh -race
 
   windows:
