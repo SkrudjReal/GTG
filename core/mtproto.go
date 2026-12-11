@@ -442,11 +442,9 @@ func (x *MTProto) messageKey(out *[16]byte, plaintext []byte, direction Directio
 }
 
 func (x *MTProto) derive(messageKey *[16]byte, direction Direction) {
-	var a [32]byte
-	var b [32]byte
 	offset := int(direction) * 8
 	// Both KDF inputs are exactly 52 bytes and take one SHA-256 block.
-	// Keep the identical length trailer for the second compression.
+	// Write SHA-256 state words directly into key/iv without intermediate buffers.
 	block := &x.hash.x
 	copy(block[:16], messageKey[:])
 	copy(block[16:52], x.auth[offset:offset+36])
@@ -455,25 +453,67 @@ func (x *MTProto) derive(messageKey *[16]byte, direction Direction) {
 	binary.BigEndian.PutUint64(block[56:], 52*8)
 	x.hash.h = sha256InitialState()
 	x.hash.block(block[:])
-	sha256StateBytes(&a, &x.hash.h)
+	binary.BigEndian.PutUint32(x.key[0:4], x.hash.h[0])
+	binary.BigEndian.PutUint32(x.key[4:8], x.hash.h[1])
+	binary.BigEndian.PutUint32(x.iv[8:12], x.hash.h[2])
+	binary.BigEndian.PutUint32(x.iv[12:16], x.hash.h[3])
+	binary.BigEndian.PutUint32(x.iv[16:20], x.hash.h[4])
+	binary.BigEndian.PutUint32(x.iv[20:24], x.hash.h[5])
+	binary.BigEndian.PutUint32(x.key[24:28], x.hash.h[6])
+	binary.BigEndian.PutUint32(x.key[28:32], x.hash.h[7])
 
 	copy(block[:36], x.auth[40+offset:76+offset])
 	copy(block[36:52], messageKey[:])
 	x.hash.h = sha256InitialState()
 	x.hash.block(block[:])
-	sha256StateBytes(&b, &x.hash.h)
+	binary.BigEndian.PutUint32(x.iv[0:4], x.hash.h[0])
+	binary.BigEndian.PutUint32(x.iv[4:8], x.hash.h[1])
+	binary.BigEndian.PutUint32(x.key[8:12], x.hash.h[2])
+	binary.BigEndian.PutUint32(x.key[12:16], x.hash.h[3])
+	binary.BigEndian.PutUint32(x.key[16:20], x.hash.h[4])
+	binary.BigEndian.PutUint32(x.key[20:24], x.hash.h[5])
+	binary.BigEndian.PutUint32(x.iv[24:28], x.hash.h[6])
+	binary.BigEndian.PutUint32(x.iv[28:32], x.hash.h[7])
 	clear(block[:])
-	copy(x.key[:8], a[:8])
-	copy(x.key[8:24], b[8:24])
-	copy(x.key[24:], a[24:])
-	copy(x.iv[:8], b[:8])
-	copy(x.iv[8:24], a[8:24])
-	copy(x.iv[24:], b[24:])
-	clear(a[:])
-	clear(b[:])
 }
 
 func (x *MTProto) openFused(dst, src []byte, direction Direction) bool {
+	// L1D-tiled decrypt+SHA256 path: uses the folded AES-NI decrypt kernel and
+	// multi-block SHA-NI on 8 KiB tiles (hot in 32 KiB L1D cache), avoiding both
+	// double-pass RAM traffic on large chunks and decryptIGEHashFused's per-64B spills.
+	if nativeSHA256Blocks != nil && sha256StateUseNative && nativeIGEPrepare != nil && nativeIGEDecrypt != nil && len(src) >= 4096 {
+		nativeIGEPrepare(&x.key, &x.engine.enc, &x.engine.dec)
+		offset := int(direction) * 8
+		x.hash.h = sha256InitialState()
+		copy(x.hash.x[:32], x.auth[88+offset:120+offset])
+		x.hash.nx = 32
+		x.hash.length = 32
+
+		const tileSize = 8192 // multiple of 64 and 16, stays hot in 32 KiB L1D
+		var iv [32]byte
+		iv = x.iv
+		var lastCT [16]byte
+		for pos := 0; pos < len(src); pos += tileSize {
+			end := pos + tileSize
+			if end > len(src) {
+				end = len(src)
+			}
+			// Save final ciphertext block before in-place decryption overwrites src.
+			copy(lastCT[:], src[end-16:end])
+			nativeIGEDecrypt(dst[pos:end], src[pos:end], &x.engine.dec, &iv)
+			x.hash.write(dst[pos:end])
+			copy(iv[:16], lastCT[:])
+			copy(iv[16:], dst[end-16:end])
+		}
+		x.hash.sumMessageKey(&x.actual)
+		clear(iv[:])
+		clear(lastCT[:])
+		clear(x.engine.enc[:])
+		clear(x.engine.dec[:])
+		clear(x.key[:])
+		clear(x.iv[:])
+		return true
+	}
 	if nativeMTProtoOpenFused == nil || nativeIGEPrepare == nil || nativeSHA256Block == nil || !sha256StateUseNative || len(src) < 4096 {
 		return false
 	}
@@ -501,18 +541,27 @@ func (x *MTProto) transform(dst, src []byte, decrypt bool) error {
 	if len(src) == 0 {
 		return nil
 	}
+	if !decrypt && nativeIGEPrepareEnc != nil {
+		nativeIGEPrepareEnc(&x.key, &x.engine.enc)
+		nativeIGEEncrypt(dst, src, &x.engine.enc, &x.iv)
+		clear(x.engine.enc[:])
+		clear(x.key[:])
+		clear(x.iv[:])
+		return nil
+	}
+	if decrypt && nativeIGEPrepare != nil {
+		nativeIGEPrepare(&x.key, &x.engine.enc, &x.engine.dec)
+		nativeIGEDecrypt(dst, src, &x.engine.dec, &x.iv)
+		clear(x.engine.enc[:])
+		clear(x.engine.dec[:])
+		clear(x.key[:])
+		clear(x.iv[:])
+		return nil
+	}
 	if err := x.prepareTransform(); err != nil {
 		return err
 	}
 	defer x.finishTransform()
-	if nativeIGEPrepare != nil {
-		if decrypt {
-			nativeIGEDecrypt(dst, src, &x.engine.dec, &x.iv)
-		} else {
-			nativeIGEEncrypt(dst, src, &x.engine.enc, &x.iv)
-		}
-		return nil
-	}
 	return x.engine.transform(dst, src, x.iv[:], decrypt)
 }
 

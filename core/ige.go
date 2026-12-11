@@ -21,6 +21,7 @@ type IGE struct {
 }
 
 var nativeIGEPrepare func(*[32]byte, *[240]byte, *[240]byte)
+var nativeIGEPrepareEnc func(*[32]byte, *[240]byte)
 var nativeIGEEncrypt func([]byte, []byte, *[240]byte, *[32]byte)
 var nativeIGEDecrypt func([]byte, []byte, *[240]byte, *[32]byte)
 var nativeIGEEncrypt4 func(*IGEStream, *[240]byte, uintptr)

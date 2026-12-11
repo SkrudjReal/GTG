@@ -10,6 +10,7 @@ type sha256State struct {
 }
 
 var sha256StateUseNative = true
+var nativeSHA256Blocks func(*[8]uint32, []byte)
 
 var sha256Table = [64]uint32{
 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -40,9 +41,16 @@ func (s *sha256State) write(p []byte) {
 			s.nx = 0
 		}
 	}
-	for len(p) >= 64 {
-		s.block(p[:64])
-		p = p[64:]
+	if len(p) >= 64 {
+		full := len(p) &^ 63
+		if sha256StateUseNative && nativeSHA256Blocks != nil {
+			nativeSHA256Blocks(&s.h, p[:full])
+		} else {
+			for i := 0; i < full; i += 64 {
+				s.block(p[i : i+64])
+			}
+		}
+		p = p[full:]
 	}
 	if len(p) != 0 {
 		s.nx = copy(s.x[:], p)
