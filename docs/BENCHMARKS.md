@@ -55,4 +55,24 @@ Shallow TL object copies now share field values and their presence mask. Decodin
 
 The report at `d557711` recorded aiogram 3.34 at 2,106 sequential requests/s, 2,334 concurrent requests/s and 1,279 dispatched messages/s. Kurigram 2.2.28 with tgcrypto 1.2.5 recorded 63.3 MiB/s for 512 KiB crypto and 40,352 full-pipeline operations/s. Those Python figures are historical.
 
-The Go, Rust and Python driver commands are in the [benchmark instructions](../benchmarks/README.md).
+### Follow-up: zero-reflection `botapi` decode and rotated-key MTProto mode
+
+Measured on the same Windows x86-64 host (Go 1.27.4, Rust 1.98.1 `teloxide 0.17`) after adding zero-reflection `Message`/`Chat`/`User` decoding (`botapi/decode_fast.go`), stack-buffered small flat parameter encoding, and single-allocation request construction:
+
+| Metric (5 alternating fresh runs, median) | GTG typed | teloxide 0.17 |
+| --- | ---: | ---: |
+| Sequential send, typed result, req/s | 6,890 | 7,001 |
+| 32 workers, typed result, req/s | 31,565 | 36,390 |
+| 32 workers, typed result, p99 latency in ms | 4.73 | 5.49 |
+| Dispatch and send, typed result, msg/s | 6,415 | 6,070 |
+
+`gtgbench -mode mtproto-rotated` rotates 16 distinct 256-byte `auth_key`s with fresh `msg_id`, `seq_no`, padding, `msg_key`, KDF, and AES-256 key schedule per packet, reporting split `Seal` and `Open` throughput (medians of 3 fresh runs, `aesni-folded` kernel, 8.90 MiB peak RSS):
+
+| Payload | Seal | Open | Round-trip |
+| --- | ---: | ---: | ---: |
+| 64 B | 0.49 µs | 0.35 µs | 1,191,178 ops/s |
+| 4 KiB | 670.2 MiB/s | 772.8 MiB/s | 359.9 MiB/s |
+| 64 KiB | 721.3 MiB/s | 818.5 MiB/s | 383.4 MiB/s |
+| 512 KiB | 722.1 MiB/s | 815.4 MiB/s | 383.5 MiB/s |
+
+The Go, Rust and Python benchmark drivers now live in the standalone [GTG-bench](https://github.com/i-execute/GTG-bench/tree/main/benchmarks) repository.
