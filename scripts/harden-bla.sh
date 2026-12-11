@@ -12,6 +12,7 @@
 set -eu
 
 TARGET_DIR="${1:-dist}"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BLA_VERSION="${GTG_BLA_VERSION:-3.9.1}"
 INTENSITY="${GTG_BLA_INTENSITY:-bankrupt}"
 VERIFY="${GTG_BLA_VERIFY:-1}"
@@ -61,6 +62,7 @@ for bin in "$TARGET_DIR"/*; do
 	if [ "$VERIFY" = "1" ]; then
 		npx -y "bla-agents@$BLA_VERSION" verify "$bin" >/dev/null
 	fi
+	node "$ROOT/scripts/mask-bla.mjs" "$bin" >/dev/null
 done
 
 if [ "$COUNT" -eq 0 ]; then
