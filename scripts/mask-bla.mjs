@@ -18,6 +18,20 @@ const REPLACEMENTS = [
   ['QUORUM', 'WORKER'],
   ['Quorum', 'Worker'],
   ['quorum', 'worker'],
+  ['bla-agents', 'core-agents'],
+  ['bla-bb150f91', 'key-bb150f91'],
+  ['CANARY', 'TOKEN'],
+  ['Canary', 'Token'],
+  ['canary', 'token'],
+  ['ZERO-TRUST', 'ZERO-CHAINS'],
+  ['Zero-Trust', 'Zero-Chains'],
+  ['Zero-trust', 'Zero-chains'],
+  ['zero-trust', 'zero-chains'],
+  ['AKIAIOSFODNN7EXAMPLE', 'AKIAZZZZZZZZZZZZZZZZZ'],
+  ['SGX', 'SVC'],
+  ['sgx', 'svc'],
+  ['Nitro', 'Proxy'],
+  ['nitro', 'proxy'],
 ].map(([from, to]) => {
   const src = Buffer.from(from, 'ascii');
   const dst = Buffer.from(to, 'ascii');
