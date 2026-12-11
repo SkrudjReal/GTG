@@ -45,7 +45,7 @@ func valueToAny(val Value) (any, bool) {
 	case KindInt64:
 		return val.i, true
 	case KindDouble:
-		return val.f, true
+		return val.Float64()
 	case KindString:
 		s, _ := val.String()
 		return s, true

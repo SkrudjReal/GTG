@@ -1,9 +1,6 @@
 package tlpack
 
-import (
-	"encoding/binary"
-	"math"
-)
+import "encoding/binary"
 
 const (
 	defaultMaxInput  = 32 << 20
@@ -246,7 +243,7 @@ func (e *encoder) value(item *op, value Value) error {
 		if value.kind != KindDouble {
 			return ErrCodec
 		}
-		e.u64(math.Float64bits(value.f))
+		e.u64(uint64(value.i))
 		return nil
 	case opString:
 		if value.kind != KindString {

@@ -1,6 +1,7 @@
 package tlpack
 
 import (
+	"math"
 	"math/bits"
 	"strconv"
 	"unsafe"
@@ -23,14 +24,11 @@ const (
 	KindInt256
 )
 
-// Value is a compact 56-byte tagged union (two GC pointer slots: b.ptr and ptr).
-// i, f, and b preserve direct field semantics; ptr stores either *Object or the
-// backing *Value pointer for KindList (with i holding list length).
+// Value stores scalar bits in i. ptr holds an object or the backing array of a list.
 type Value struct {
 	kind     Kind
 	borrowed bool
 	i        int64
-	f        float64
 	b        []byte
 	ptr      unsafe.Pointer
 }
@@ -56,7 +54,7 @@ func VInt64(value int64) Value {
 }
 
 func VFloat64(value float64) Value {
-	return Value{kind: KindDouble, f: value}
+	return Value{kind: KindDouble, i: int64(math.Float64bits(value))}
 }
 
 func VString(value string) Value {
@@ -129,7 +127,7 @@ func (v Value) Float64() (float64, bool) {
 	if v.kind != KindDouble {
 		return 0, false
 	}
-	return v.f, true
+	return math.Float64frombits(uint64(v.i)), true
 }
 
 func (v Value) String() (string, bool) {
@@ -224,7 +222,7 @@ func (v Value) Copy() Value {
 		}
 		return Value{kind: KindList, ptr: unsafe.Pointer(unsafe.SliceData(cp)), i: int64(len(cp))}
 	default:
-		return Value{kind: v.kind, i: v.i, f: v.f}
+		return Value{kind: v.kind, i: v.i}
 	}
 }
 
