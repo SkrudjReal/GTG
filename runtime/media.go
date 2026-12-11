@@ -372,7 +372,14 @@ func (x *Message) WebPage() *WebPageMedia {
 
 func decodeBotEntities(data []byte, name string) []Entity {
 	value, ok := objectField(data, name)
-	if !ok || len(value) < 2 || value[0] != '[' {
+	if !ok {
+		return nil
+	}
+	return decodeBotEntitiesValue(value)
+}
+
+func decodeBotEntitiesValue(value []byte) []Entity {
+	if len(value) < 2 || value[0] != '[' {
 		return nil
 	}
 	items := scanArray(value)
@@ -446,11 +453,16 @@ func decodeBotReply(data []byte) *ReplyInfo {
 	if !ok {
 		return nil
 	}
+	quote, _ := objectField(data, "quote")
+	return decodeBotReplyValue(value, quote)
+}
+
+func decodeBotReplyValue(value, quote []byte) *ReplyInfo {
 	result := &ReplyInfo{Raw: append([]byte(nil), value...)}
 	if identifier, ok := objectField(value, "message_id"); ok {
 		result.MessageID, _ = integer(identifier)
 	}
-	if quote, ok := objectField(data, "quote"); ok {
+	if len(quote) > 0 {
 		result.Quote = stringField(quote, "text")
 	}
 	return result
@@ -461,6 +473,10 @@ func decodeBotForward(data []byte) *ForwardInfo {
 	if !ok {
 		return nil
 	}
+	return decodeBotForwardValue(value)
+}
+
+func decodeBotForwardValue(value []byte) *ForwardInfo {
 	result := &ForwardInfo{Raw: append([]byte(nil), value...)}
 	if date, ok := objectField(value, "date"); ok {
 		result.Date, _ = integer(date)
@@ -602,34 +618,34 @@ func decodeBotLocation(data []byte) LocationMedia {
 }
 
 func decodeBotMedia(message *Message, data []byte) bool {
-	if value, ok := objectField(data, "sticker"); ok {
+	if value, ok := message.botField("sticker"); ok {
 		message.Kind = KindSticker
 		message.Media = &Media{Kind: KindSticker, Document: decodeBotDocumentMedia(value, KindSticker), Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "animation"); ok {
+	if value, ok := message.botField("animation"); ok {
 		message.Kind = KindAnimation
 		message.Media = &Media{Kind: KindAnimation, Document: decodeBotDocumentMedia(value, KindAnimation), Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "photo"); ok {
+	if value, ok := message.botField("photo"); ok {
 		if photo := decodeBotPhotoSizes(data); photo != nil {
 			message.Kind = KindPhoto
 			message.Media = &Media{Kind: KindPhoto, Photo: photo, Raw: value}
 			return true
 		}
 	}
-	if value, ok := objectField(data, "video"); ok {
+	if value, ok := message.botField("video"); ok {
 		message.Kind = KindVideo
 		message.Media = &Media{Kind: KindVideo, Document: decodeBotDocumentMedia(value, KindVideo), Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "voice"); ok {
+	if value, ok := message.botField("voice"); ok {
 		message.Kind = KindVoice
 		message.Media = &Media{Kind: KindVoice, Document: decodeBotDocumentMedia(value, KindVoice), Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "video_note"); ok {
+	if value, ok := message.botField("video_note"); ok {
 		message.Kind = KindVideoNote
 		media := decodeBotDocumentMedia(value, KindVideoNote)
 		media.Round = true
@@ -639,17 +655,17 @@ func decodeBotMedia(message *Message, data []byte) bool {
 		message.Media = &Media{Kind: KindVideoNote, Document: media, Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "audio"); ok {
+	if value, ok := message.botField("audio"); ok {
 		message.Kind = KindAudio
 		message.Media = &Media{Kind: KindAudio, Document: decodeBotDocumentMedia(value, KindAudio), Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "document"); ok {
+	if value, ok := message.botField("document"); ok {
 		message.Kind = KindDocument
 		message.Media = &Media{Kind: KindDocument, Document: decodeBotDocumentMedia(value, KindDocument), Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "venue"); ok {
+	if value, ok := message.botField("venue"); ok {
 		venue := &VenueMedia{
 			Title:     stringField(value, "title"),
 			Address:   stringField(value, "address"),
@@ -664,13 +680,13 @@ func decodeBotMedia(message *Message, data []byte) bool {
 		message.Media = &Media{Kind: KindVenue, Venue: venue, Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "location"); ok {
+	if value, ok := message.botField("location"); ok {
 		location := decodeBotLocation(value)
 		message.Kind = KindLocation
 		message.Media = &Media{Kind: KindLocation, Location: &location, Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "contact"); ok {
+	if value, ok := message.botField("contact"); ok {
 		contact := &ContactMedia{
 			Phone:     stringField(value, "phone_number"),
 			FirstName: stringField(value, "first_name"),
@@ -684,7 +700,7 @@ func decodeBotMedia(message *Message, data []byte) bool {
 		message.Media = &Media{Kind: KindContact, Contact: contact, Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "poll"); ok {
+	if value, ok := message.botField("poll"); ok {
 		poll := &PollMedia{Raw: append([]byte(nil), value...)}
 		poll.Question = stringField(value, "question")
 		if multiple, ok := objectField(value, "allows_multiple_answers"); ok {
@@ -718,7 +734,7 @@ func decodeBotMedia(message *Message, data []byte) bool {
 		message.Media = &Media{Kind: KindPoll, Poll: poll, Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "dice"); ok {
+	if value, ok := message.botField("dice"); ok {
 		dice := &DiceMedia{Emoticon: stringField(value, "emoji")}
 		if val, ok := objectField(value, "value"); ok {
 			dice.Value, _ = integer(val)
@@ -727,13 +743,13 @@ func decodeBotMedia(message *Message, data []byte) bool {
 		message.Media = &Media{Kind: KindDice, Dice: dice, Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "game"); ok {
+	if value, ok := message.botField("game"); ok {
 		game := &GameMedia{Title: stringField(value, "title"), Description: stringField(value, "description"), Raw: append([]byte(nil), value...)}
 		message.Kind = KindGame
 		message.Media = &Media{Kind: KindGame, Game: game, Raw: value}
 		return true
 	}
-	if value, ok := objectField(data, "story"); ok {
+	if value, ok := message.botField("story"); ok {
 		story := &StoryMedia{Raw: append([]byte(nil), value...)}
 		if identifier, ok := objectField(value, "story_id"); ok {
 			story.ID, _ = integer(identifier)
@@ -753,22 +769,48 @@ func mustField(data []byte, name string) []byte {
 	return value
 }
 
-func decodeBotService(data []byte) bool {
-	markers := []string{
-		"new_chat_members", "left_chat_member", "new_chat_title", "new_chat_photo", "delete_chat_photo",
-		"group_chat_created", "supergroup_chat_created", "channel_chat_created", "migrate_from_chat_id",
-		"migrate_to_chat_id", "pinned_message", "invoice", "successful_payment", "connected_website",
-		"write_access_allowed", "forum_topic_created", "forum_topic_edited", "forum_topic_closed",
-		"forum_topic_reopened", "video_chat_started", "video_chat_ended", "video_chat_participants_invited",
-		"video_chat_scheduled", "message_auto_delete_timer_changed", "proximity_alert_triggered",
-		"chat_background_set", "gift", "giveaway_created", "giveaway_completed", "giveaway_winners",
-		"boost_added", "shared", "chat_shared", "users_shared", "checklist", "checklist_tasks_added",
-		"checklist_tasks_done", "general_forum_topic_hidden", "general_forum_topic_unhidden",
-		"paid_message_price_changed", "paid_messages_waived", "direct_message_price_changed",
-		"rich_message", "widget", "ton_wallet_transfer", "unique_gift", "gift_upgrade_sent",
+// Attrs already indexes the message for public dynamic access. Skip scanning
+// the raw JSON for absent fields, preserving its original slices for hits.
+func (m *Message) botField(name string) ([]byte, bool) {
+	if m.Attrs != nil {
+		if _, ok := m.Attrs[name]; !ok {
+			return nil, false
+		}
 	}
-	for _, marker := range markers {
-		if _, ok := objectField(data, marker); ok {
+	return objectField(m.Raw, name)
+}
+
+var botMediaMarkers = map[string]struct{}{
+	"sticker": {}, "animation": {}, "photo": {}, "video": {}, "voice": {}, "video_note": {},
+	"audio": {}, "document": {}, "venue": {}, "location": {}, "contact": {}, "poll": {},
+	"dice": {}, "game": {}, "story": {},
+}
+
+var botServiceMarkers = map[string]struct{}{
+	"new_chat_members": {}, "left_chat_member": {}, "new_chat_title": {}, "new_chat_photo": {}, "delete_chat_photo": {},
+	"group_chat_created": {}, "supergroup_chat_created": {}, "channel_chat_created": {}, "migrate_from_chat_id": {},
+	"migrate_to_chat_id": {}, "pinned_message": {}, "invoice": {}, "successful_payment": {}, "connected_website": {},
+	"write_access_allowed": {}, "forum_topic_created": {}, "forum_topic_edited": {}, "forum_topic_closed": {},
+	"forum_topic_reopened": {}, "video_chat_started": {}, "video_chat_ended": {}, "video_chat_participants_invited": {},
+	"video_chat_scheduled": {}, "message_auto_delete_timer_changed": {}, "proximity_alert_triggered": {},
+	"chat_background_set": {}, "gift": {}, "giveaway_created": {}, "giveaway_completed": {}, "giveaway_winners": {},
+	"boost_added": {}, "shared": {}, "chat_shared": {}, "users_shared": {}, "checklist": {}, "checklist_tasks_added": {},
+	"checklist_tasks_done": {}, "general_forum_topic_hidden": {}, "general_forum_topic_unhidden": {},
+	"paid_message_price_changed": {}, "paid_messages_waived": {}, "direct_message_price_changed": {},
+	"rich_message": {}, "widget": {}, "ton_wallet_transfer": {}, "unique_gift": {}, "gift_upgrade_sent": {},
+}
+
+func decodeBotService(message *Message) bool {
+	if message.Attrs != nil {
+		for key := range message.Attrs {
+			if _, ok := botServiceMarkers[key]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	for marker := range botServiceMarkers {
+		if _, ok := message.botField(marker); ok {
 			return true
 		}
 	}
@@ -799,14 +841,11 @@ func applyBotMedia(message *Message, data []byte) {
 	if spoiler, ok := objectField(data, "has_media_spoiler"); ok {
 		message.HasSpoiler = bytes.Equal(spoiler, []byte("true"))
 	}
-	if decodeBotService(data) {
+	if decodeBotService(message) {
 		message.Kind = KindService
 		return
 	}
 	if decodeBotMedia(message, data) {
-		if len(message.Caption) > 0 {
-			message.CaptionEntities = decodeBotEntities(data, "caption_entities")
-		}
 		if message.Kind == KindPhoto && message.Media != nil && message.Media.Photo != nil && message.HasSpoiler {
 			message.Media.Photo.HasSpoiler = true
 		}

@@ -323,8 +323,9 @@ func exchangePlain(connection *Connection, ids *messageIDs, body []byte) ([]byte
 	if err != nil {
 		return nil, err
 	}
-	_, result, err := decodePlain(response)
-	if err != nil {
+	response = plainTransportPacket(response, connection.transport)
+	messageID, result, err := decodePlain(response)
+	if err != nil || messageID&1 == 0 {
 		clear(response)
 		return nil, authFailure("plain_response")
 	}

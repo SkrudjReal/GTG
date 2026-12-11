@@ -1,7 +1,47 @@
-# Migration notes for next
+# Миграция с main на arch-v2
 
-The `next` branch adds Vault-cell session storage and `client.ConfigFromAccount`. Existing public `session.Telethon`, `ParseTelethon`, `StoreTelethon`, and `LoadTelethon` names remain available without behavioral removal. They are compatibility helpers for a single imported session; new code should prefer `session.Account`, `session.Store`, `SaveFile`, and `LoadFile` when it needs multiple accounts, active-cell selection, record authentication, rotation, and update state.
+Краткий путь для потребителей кода main.
 
-The public MTProto aliases remain stable. `EncryptedSession.Exchange` now retains non-result service messages until it receives the matching `rpc_result`, or reports its bounded failure. This is a behavior correction, not an API rename.
+## Кодогенерация удалена
 
-The `next` branch is not a tagged production release. Applications must not move to it without their own validation and migration review.
+Закоммиченного сгенерированного tl-кода больше нет. Реестр схемы строится из
+schema/testdata/*.tl при первом обращении (schema/builtin.go). Если вам нужен
+генератор: cmd/tlgen остаётся, его вывод закоммиченным не является.
+
+## Клиентские вызовы
+
+Было (typed, генерировалось): `client.Call(ctx, tlgen.MethodX{...}.Request())`.
+Стало: `connection.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: map[string]any{...}})`
+или `connection.Invoke(ctx, "messages.sendMessage", client.Params{...})`
+(где вложенные конструкторы передаются как `map[string]any{"_": "inputPeerUser", ...}`).
+Полный каталог вызовов — cmd/gtg-live/req.go (готовые обёртки).
+
+## Корневой фасад
+
+`gtg.NewBot(...)` теперь принимает `ObjectInvoker`
+(`CallObject(ctx, name, fields map[string]tlpack.Value)`) вместо TypedCaller;
+результаты — `*tlpack.Object`, навигация через Field/EachField.
+
+## Хранилище сессий
+
+Vault v3 с ID алгоритмов (magic `GTC1`); v2 читается, запись всегда v3.
+Секреты — через secret.Box (зануление, маска, mlock на Unix).
+
+## Гибридный KEM (opt-in)
+
+`crypto.NewHybridKEM("hybrid-mlkem768-x25519", ...)` — не включён по умолчанию;
+включение фиксируется ID в vault, откат без AllowDowngrade невозможен.
+
+## Тесты
+
+Тесты и фикстуры живут в ветке tests-archive. Восстановление:
+`scripts/restore-tests.sh` (или `git archive origin/tests-archive | tar -x`),
+удаление: `scripts/strip-tests.sh`. CI накладывает архив автоматически.
+
+## Порядок обновления
+
+1. Обновить зависимость до коммита arch-v2 (как GTG-bench: require на
+   псевдо-версию коммита, go mod tidy && go mod verify).
+2. Заменить typed-вызовы на Dynamic/Invoke (см. выше).
+3. Прогнать go vet ./... и go test -p 1 ./... с восстановленными тестами.
+4. Для турбо-режима и гибридного KEM — см. docs/ARCHITECTURE-V2.md.

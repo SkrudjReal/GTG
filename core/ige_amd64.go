@@ -11,6 +11,7 @@ func init() {
 
 func configureAESNIKernel(requested string) {
 	nativeIGEPrepare = nil
+	nativeIGEPrepareEnc = nil
 	nativeIGEEncrypt = nil
 	nativeIGEDecrypt = nil
 	nativeIGEEncrypt4 = nil
@@ -25,6 +26,7 @@ func configureAESNIKernel(requested string) {
 		return
 	}
 	nativeIGEPrepare = expand256AESNI
+	nativeIGEPrepareEnc = expand256EncAESNI
 	nativeIGEEncrypt4 = encryptIGE4AESNI
 	nativeIGEReferenceEncrypt = referenceIGEEncryptAESNI
 	nativeIGEReferenceDecrypt = referenceIGEDecryptAESNI
@@ -59,6 +61,7 @@ func hasAESNI() bool
 func hasVAES2() bool
 func hasVAES4() bool
 func expand256AESNI(key *[32]byte, enc, dec *[240]byte)
+func expand256EncAESNI(key *[32]byte, enc *[240]byte)
 func encryptIGEAESNI(dst, src []byte, enc *[240]byte, iv *[32]byte)
 func encryptIGEFoldAESNI(dst, src []byte, enc *[240]byte, iv *[32]byte)
 func decryptIGEAESNI(dst, src []byte, dec *[240]byte, iv *[32]byte)

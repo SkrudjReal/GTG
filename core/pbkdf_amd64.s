@@ -174,15 +174,28 @@ DATA shuff_DC00<>+8(SB)/8, $0x0b0a090803020100
 DATA shuff_DC00<>+16(SB)/8, $0xffffffffffffffff
 DATA shuff_DC00<>+24(SB)/8, $0x0b0a090803020100
 GLOBL shuff_DC00<>(SB), RODATA, $32
+TEXT ·sha256BlocksNI(SB), NOSPLIT, $0-32
+	MOVQ state+0(FP), DI
+	MOVQ data_base+8(FP), SI
+	MOVQ data_len+16(FP), DX
+	ANDQ $-64, DX
+	JZ sha256ni_empty
+	ADDQ SI, DX
+	JMP ·sha256CompressNIRegs(SB)
+sha256ni_empty:
+	RET
+
 TEXT ·sha256BlockNI(SB), NOSPLIT, $0-16
 	MOVQ state+0(FP), DI
 	MOVQ block+8(FP), SI
-	MOVQ $64, DX
-	SHRQ    $0x06, DX
-	SHLQ    $0x06, DX
-	CMPQ    DX, $0x00
-	JEQ     sha256ni_done
-	ADDQ    SI, DX
+	LEAQ 64(SI), DX
+	JMP ·sha256CompressNIRegs(SB)
+
+// Assembly-only leaf shared with decryptIGEHashFused. DI points to the
+// eight-word state. [SI, DX) contains one or more complete SHA blocks.
+// Clobbers AX, SI, flags and X0-X10. Keep the remaining registers intact:
+// the fused caller holds its IGE chaining blocks and loop state there.
+TEXT ·sha256CompressNIRegs(SB), NOSPLIT|NOFRAME, $0
 	VMOVDQU (DI), X1
 	VMOVDQU 16(DI), X2
 	PSHUFD  $0xb1, X1, X1
@@ -193,7 +206,7 @@ TEXT ·sha256BlockNI(SB), NOSPLIT, $0-16
 	VMOVDQA flip_mask<>+0(SB), X8
 	LEAQ    K256<>+0(SB), AX
 
-sha256ni_roundLoop:
+sha256ni_m_loop:
 	VMOVDQA X1, X9
 	VMOVDQA X2, X10
 
@@ -352,7 +365,7 @@ sha256ni_roundLoop:
 
 	ADDQ $0x40, SI
 	CMPQ DX, SI
-	JNE  sha256ni_roundLoop
+	JNE  sha256ni_m_loop
 
 	PSHUFD  $0x1b, X1, X1
 	PSHUFD  $0xb1, X2, X2
@@ -361,10 +374,7 @@ sha256ni_roundLoop:
 	PALIGNR $0x08, X7, X2
 	VMOVDQU X1, (DI)
 	VMOVDQU X2, 16(DI)
-
-sha256ni_done:
 	RET
-
 
 TEXT ·pbkdf2NIIterations(SB), NOSPLIT, $176-48
 	MOVQ state+0(FP), AX

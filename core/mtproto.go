@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/aes"
 	"crypto/subtle"
+	"encoding/binary"
 	"errors"
 )
 
@@ -140,13 +141,16 @@ func (x *MTProto) SealInPlace(packet []byte, direction Direction) ([]byte, error
 	}
 	plaintextLength := len(packet) - 24
 	minimum := 12 + ((16 - (plaintextLength+12)&15) & 15)
-	count := (1024-minimum)/16 + 1
+	// The aligned minimum is 12..27, leaving at least three random choices.
+	// This outbound policy does not constrain padding received from peers.
+	const maxOutboundPadding = 64
+	count := (maxOutboundPadding-minimum)/16 + 1
 	random, err := x.padding.uint32()
 	if err != nil {
 		return nil, ErrMTProtoPacket
 	}
 	paddingLength := minimum + int(random%uint32(count))*16
-	if cap(packet) < len(packet)+paddingLength {
+	if paddingLength > cap(packet)-len(packet) {
 		return nil, ErrMTProtoPacket
 	}
 	packet = packet[:len(packet)+paddingLength]
@@ -428,36 +432,49 @@ func clearOpenBatch(streams []MTProtoOpenStream) {
 }
 
 func (x *MTProto) messageKey(out *[16]byte, plaintext []byte, direction Direction) {
-	var full [32]byte
 	offset := int(direction) * 8
-	x.hash.reset()
-	x.hash.write(x.auth[88+offset : 120+offset])
+	x.hash.h = sha256InitialState()
+	copy(x.hash.x[:32], x.auth[88+offset:120+offset])
+	x.hash.nx = 32
+	x.hash.length = 32
 	x.hash.write(plaintext)
-	x.hash.sum(&full)
-	copy(out[:], full[8:24])
-	clear(full[:])
+	x.hash.sumMessageKey(out)
 }
 
 func (x *MTProto) derive(messageKey *[16]byte, direction Direction) {
-	var a [32]byte
-	var b [32]byte
 	offset := int(direction) * 8
-	x.hash.reset()
-	x.hash.write(messageKey[:])
-	x.hash.write(x.auth[offset : offset+36])
-	x.hash.sum(&a)
-	x.hash.reset()
-	x.hash.write(x.auth[40+offset : 76+offset])
-	x.hash.write(messageKey[:])
-	x.hash.sum(&b)
-	copy(x.key[:8], a[:8])
-	copy(x.key[8:24], b[8:24])
-	copy(x.key[24:], a[24:])
-	copy(x.iv[:8], b[:8])
-	copy(x.iv[8:24], a[8:24])
-	copy(x.iv[24:], b[24:])
-	clear(a[:])
-	clear(b[:])
+	// Both KDF inputs are exactly 52 bytes and take one SHA-256 block.
+	// Write SHA-256 state words directly into key/iv without intermediate buffers.
+	block := &x.hash.x
+	copy(block[:16], messageKey[:])
+	copy(block[16:52], x.auth[offset:offset+36])
+	block[52] = 0x80
+	clear(block[53:56])
+	binary.BigEndian.PutUint64(block[56:], 52*8)
+	x.hash.h = sha256InitialState()
+	x.hash.block(block[:])
+	binary.BigEndian.PutUint32(x.key[0:4], x.hash.h[0])
+	binary.BigEndian.PutUint32(x.key[4:8], x.hash.h[1])
+	binary.BigEndian.PutUint32(x.iv[8:12], x.hash.h[2])
+	binary.BigEndian.PutUint32(x.iv[12:16], x.hash.h[3])
+	binary.BigEndian.PutUint32(x.iv[16:20], x.hash.h[4])
+	binary.BigEndian.PutUint32(x.iv[20:24], x.hash.h[5])
+	binary.BigEndian.PutUint32(x.key[24:28], x.hash.h[6])
+	binary.BigEndian.PutUint32(x.key[28:32], x.hash.h[7])
+
+	copy(block[:36], x.auth[40+offset:76+offset])
+	copy(block[36:52], messageKey[:])
+	x.hash.h = sha256InitialState()
+	x.hash.block(block[:])
+	binary.BigEndian.PutUint32(x.iv[0:4], x.hash.h[0])
+	binary.BigEndian.PutUint32(x.iv[4:8], x.hash.h[1])
+	binary.BigEndian.PutUint32(x.key[8:12], x.hash.h[2])
+	binary.BigEndian.PutUint32(x.key[12:16], x.hash.h[3])
+	binary.BigEndian.PutUint32(x.key[16:20], x.hash.h[4])
+	binary.BigEndian.PutUint32(x.key[20:24], x.hash.h[5])
+	binary.BigEndian.PutUint32(x.iv[24:28], x.hash.h[6])
+	binary.BigEndian.PutUint32(x.iv[28:32], x.hash.h[7])
+	clear(block[:])
 }
 
 func (x *MTProto) openFused(dst, src []byte, direction Direction) bool {
@@ -467,7 +484,6 @@ func (x *MTProto) openFused(dst, src []byte, direction Direction) bool {
 	if err := x.prepareTransform(); err != nil {
 		return false
 	}
-	var full [32]byte
 	offset := int(direction) * 8
 	x.hash.reset()
 	copy(x.hash.x[:32], x.auth[88+offset:120+offset])
@@ -480,9 +496,7 @@ func (x *MTProto) openFused(dst, src []byte, direction Direction) bool {
 	if remainder != 0 {
 		copy(x.hash.x[:], dst[len(dst)-remainder:])
 	}
-	x.hash.sum(&full)
-	copy(x.actual[:], full[8:24])
-	clear(full[:])
+	x.hash.sumMessageKey(&x.actual)
 	x.finishTransform()
 	return true
 }
@@ -491,25 +505,33 @@ func (x *MTProto) transform(dst, src []byte, decrypt bool) error {
 	if len(src) == 0 {
 		return nil
 	}
+	if !decrypt && nativeIGEPrepareEnc != nil {
+		nativeIGEPrepareEnc(&x.key, &x.engine.enc)
+		nativeIGEEncrypt(dst, src, &x.engine.enc, &x.iv)
+		clear(x.engine.enc[:])
+		clear(x.key[:])
+		clear(x.iv[:])
+		return nil
+	}
+	if decrypt && nativeIGEPrepare != nil {
+		nativeIGEPrepare(&x.key, &x.engine.enc, &x.engine.dec)
+		nativeIGEDecrypt(dst, src, &x.engine.dec, &x.iv)
+		clear(x.engine.enc[:])
+		clear(x.engine.dec[:])
+		clear(x.key[:])
+		clear(x.iv[:])
+		return nil
+	}
 	if err := x.prepareTransform(); err != nil {
 		return err
 	}
 	defer x.finishTransform()
-	if nativeIGEPrepare != nil {
-		if decrypt {
-			nativeIGEDecrypt(dst, src, &x.engine.dec, &x.iv)
-		} else {
-			nativeIGEEncrypt(dst, src, &x.engine.enc, &x.iv)
-		}
-		return nil
-	}
 	return x.engine.transform(dst, src, x.iv[:], decrypt)
 }
 
 func (x *MTProto) prepareTransform() error {
-	copy(x.engine.key[:], x.key[:])
 	if nativeIGEPrepare != nil {
-		nativeIGEPrepare(&x.engine.key, &x.engine.enc, &x.engine.dec)
+		nativeIGEPrepare(&x.key, &x.engine.enc, &x.engine.dec)
 		return nil
 	}
 	block, err := aes.NewCipher(x.key[:])

@@ -1,3 +1,7 @@
+param(
+    [switch]$NoHarden
+)
+
 $ErrorActionPreference = 'Stop'
 $root = git rev-parse --show-toplevel
 Set-Location $root
@@ -15,14 +19,29 @@ foreach ($target in $targets) {
         $env:CGO_ENABLED = '0'
         $env:GOOS = $goos
         $env:GOARCH = $goarch
-        go build -trimpath -ldflags='-s -w' -o $name "./cmd/$cmd"
+        garble -literals build -trimpath -ldflags='-s -w' -o $name "./cmd/$cmd"
+        if ($LASTEXITCODE -ne 0) { throw "garble build failed for $name (exit $LASTEXITCODE)" }
     }
 }
 Remove-Item Env:CGO_ENABLED, Env:GOOS, Env:GOARCH -ErrorAction SilentlyContinue
+if ((-not $NoHarden) -and ($env:GTG_BLA_HARDEN -ne '0')) {
+    & (Join-Path $root 'scripts\harden-bla.ps1') -TargetDir $out
+}
 Push-Location $out
-Get-ChildItem -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | ForEach-Object {
-    $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
-    "$h  $($_.Name)"
-} | Set-Content -NoNewline:$false SHA256SUMS
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    Get-ChildItem -File | Where-Object { $_.Name -ne 'SHA256SUMS' } | Sort-Object Name | ForEach-Object {
+        $fs = [System.IO.File]::OpenRead($_.FullName)
+        try {
+            $hashBytes = $sha.ComputeHash($fs)
+        } finally {
+            $fs.Dispose()
+        }
+        $h = ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+        "$h  $($_.Name)"
+    } | Set-Content -NoNewline:$false SHA256SUMS
+} finally {
+    $sha.Dispose()
+}
 Pop-Location
 Write-Host "done: $out"

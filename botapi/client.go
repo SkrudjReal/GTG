@@ -8,15 +8,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 var ErrConfig = errors.New("gtg: bot api configuration rejected")
@@ -65,9 +68,12 @@ type config struct {
 }
 
 type Client struct {
-	token string
-	value config
-	mu    sync.Mutex
+	token            string
+	value            config
+	baseURL          url.URL
+	methodPathPrefix string
+	filePathPrefix   string
+	mu               sync.Mutex
 }
 
 func New(token string, options ...Option) (*Client, error) {
@@ -90,7 +96,23 @@ func New(token string, options ...Option) (*Client, error) {
 	if value.baseURL == nil || value.httpClient == nil || value.retries < 0 || value.maxRetryAfter < 0 || value.maxResponse < 1024 || value.maxDownload < 1024 || value.maxUpload < 1024 {
 		return nil, ErrConfig
 	}
-	return &Client{token: token, value: value}, nil
+	baseCopy := *value.baseURL
+	baseCopy.RawPath = ""
+	methodPrefix := path.Join(baseCopy.Path, "bot"+token)
+	if !strings.HasPrefix(methodPrefix, "/") {
+		methodPrefix = "/" + methodPrefix
+	}
+	filePrefix := path.Join(baseCopy.Path, "file", "bot"+token)
+	if !strings.HasPrefix(filePrefix, "/") {
+		filePrefix = "/" + filePrefix
+	}
+	return &Client{
+		token:            token,
+		value:            value,
+		baseURL:          baseCopy,
+		methodPathPrefix: methodPrefix + "/",
+		filePathPrefix:   filePrefix + "/",
+	}, nil
 }
 
 func WithBaseURL(raw string) Option {
@@ -163,11 +185,7 @@ func (x *Client) Call(ctx context.Context, method string, params Params) (Result
 		return Result{}, err
 	}
 	for attempt := 0; ; attempt++ {
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, x.methodURL(method), bytes.NewReader(requestBody))
-		if err != nil {
-			return Result{}, ErrConfig
-		}
-		request.Header.Set("Content-Type", contentType)
+		request := x.newPostRequest(ctx, method, requestBody, contentType)
 		response, err := x.value.httpClient.Do(request)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -246,7 +264,7 @@ func (x *Client) Download(ctx context.Context, filePath string) ([]byte, error) 
 	if response.StatusCode != http.StatusOK {
 		return nil, ErrResponse
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, x.value.maxDownload+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, limitWithSentinel(x.value.maxDownload)))
 	if err != nil {
 		return nil, ErrResponse
 	}
@@ -257,16 +275,41 @@ func (x *Client) Download(ctx context.Context, filePath string) ([]byte, error) 
 	return body, nil
 }
 
+func (x *Client) newPostRequest(ctx context.Context, method string, body []byte, contentType string) *http.Request {
+	u := x.baseURL
+	u.Path = x.methodPathPrefix + method
+	req := &http.Request{
+		Method:     http.MethodPost,
+		URL:        &u,
+		Proto:      "HTTP/1.1",
+		ProtoMajor: 1,
+		ProtoMinor: 1,
+		Header:     http.Header{"Content-Type": {contentType}},
+		Host:       u.Host,
+	}
+	if len(body) == 0 {
+		req.Body = http.NoBody
+		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
+	} else {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		req.ContentLength = int64(len(body))
+		req.GetBody = func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(body)), nil
+		}
+	}
+	return req.WithContext(ctx)
+}
+
 func (x *Client) methodURL(method string) string {
-	value := *x.value.baseURL
-	value.Path = path.Join(value.Path, "bot"+x.token, method)
-	return value.String()
+	u := x.baseURL
+	u.Path = x.methodPathPrefix + method
+	return u.String()
 }
 
 func (x *Client) fileURL(filePath string) string {
-	value := *x.value.baseURL
-	value.Path = path.Join(value.Path, "file", "bot"+x.token, filePath)
-	return value.String()
+	u := x.baseURL
+	u.Path = x.filePathPrefix + filePath
+	return u.String()
 }
 
 // transformNestedUploads replaces Upload values nested inside maps and slices
@@ -327,6 +370,9 @@ func (x *Client) encode(params Params) ([]byte, string, error) {
 		if !validParameter(key) {
 			return nil, "", ErrConfig
 		}
+	}
+	if body, handled, err := encodeFlatParams(params, x.value.maxUpload); handled {
+		return body, "application/json", err
 	}
 	var nested []Upload
 	transformed := make(Params, len(params))
@@ -414,17 +460,332 @@ func (x *Client) encode(params Params) ([]byte, string, error) {
 	return body.Bytes(), writer.FormDataContentType(), nil
 }
 
+var apiBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func putAPIBuffer(buf *bytes.Buffer) {
+	clear(buf.Bytes())
+	if buf.Cap() <= 64<<10 {
+		buf.Reset()
+		apiBuffers.Put(buf)
+	}
+}
+
+// Copy unescaped UTF-8 directly. Delegate escapes and invalid UTF-8 to the
+// standard encoder to preserve JSON and HTML escaping exactly.
+func writeJSONString(buf *bytes.Buffer, value string) {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(value[i:])
+			if (r != utf8.RuneError || size > 1) && r != '\u2028' && r != '\u2029' {
+				i += size - 1
+				continue
+			}
+		}
+		if c < 0x20 || c >= utf8.RuneSelf || c == '"' || c == '\\' || c == '&' || c == '<' || c == '>' {
+			encoded, _ := json.Marshal(value)
+			buf.Write(encoded)
+			return
+		}
+	}
+	buf.WriteByte('"')
+	buf.WriteString(value)
+	buf.WriteByte('"')
+}
+
+func encodeFlatParams(params Params, limit int64) ([]byte, bool, error) {
+	if params == nil {
+		if limit < 4 {
+			return nil, true, ErrLimit
+		}
+		return []byte("null"), true, nil
+	}
+	var small [16]string
+	keys := small[:0]
+	for k, value := range params {
+		switch value.(type) {
+		case nil, string, int, int64, int32, bool:
+			keys = append(keys, k)
+		default:
+			return nil, false, nil
+		}
+	}
+	if len(keys) == 2 {
+		if keys[0] > keys[1] {
+			keys[0], keys[1] = keys[1], keys[0]
+		}
+	} else if len(keys) > 2 {
+		slices.Sort(keys)
+	}
+	buf := apiBuffers.Get().(*bytes.Buffer)
+	defer putAPIBuffer(buf)
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i != 0 {
+			buf.WriteByte(',')
+		}
+		// Parameter names have already passed validParameter (ASCII).
+		buf.WriteByte('"')
+		buf.WriteString(k)
+		buf.WriteString("\":")
+		switch v := params[k].(type) {
+		case string:
+			if int64(len(v)) > limit-int64(buf.Len()) {
+				return nil, true, ErrLimit
+			}
+			writeJSONString(buf, v)
+		case int:
+			buf.Write(strconv.AppendInt(buf.AvailableBuffer(), int64(v), 10))
+		case int32:
+			buf.Write(strconv.AppendInt(buf.AvailableBuffer(), int64(v), 10))
+		case int64:
+			buf.Write(strconv.AppendInt(buf.AvailableBuffer(), v, 10))
+		case bool:
+			buf.Write(strconv.AppendBool(buf.AvailableBuffer(), v))
+		case nil:
+			buf.WriteString("null")
+		}
+		if int64(buf.Len()) >= limit {
+			return nil, true, ErrLimit
+		}
+	}
+	buf.WriteByte('}')
+	if int64(buf.Len()) > limit {
+		return nil, true, ErrLimit
+	}
+	// RoundTripper may consume the body asynchronously after Do returns.
+	// Retries and redirects also need the identical immutable bytes.
+	return bytes.Clone(buf.Bytes()), true, nil
+}
+
+var respSlicePool = sync.Pool{New: func() any {
+	b := make([]byte, 0, 4096)
+	return &b
+}}
+
+func limitWithSentinel(limit int64) int64 {
+	if limit == math.MaxInt64 {
+		return limit
+	}
+	return limit + 1
+}
+
+func readResponseBody(body io.Reader, limit int64) ([]byte, *[]byte, bool, error) {
+	bp := respSlicePool.Get().(*[]byte)
+	buf := (*bp)[:0]
+	readLimit := limitWithSentinel(limit)
+	for {
+		if len(buf) == cap(buf) {
+			// Clamp before converting back to int on 32-bit platforms.
+			maxCap := int(min(readLimit, int64(math.MaxInt)))
+			if len(buf) == maxCap {
+				var extra [1]byte
+				n, err := io.ReadFull(body, extra[:])
+				*bp = buf
+				if err == io.EOF {
+					err = nil
+				}
+				return buf, bp, n != 0, err
+			}
+			nextCap := cap(buf) + min(cap(buf), maxCap-cap(buf))
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			clear(buf)
+			buf = grown
+		}
+		remain := readLimit - int64(len(buf))
+		end := cap(buf)
+		if int64(end-len(buf)) > remain {
+			end = len(buf) + int(remain)
+		}
+		n, err := body.Read(buf[len(buf):end])
+		buf = buf[:len(buf)+n]
+		if int64(len(buf)) > limit {
+			*bp = buf
+			return buf, bp, true, nil
+		}
+		if err != nil {
+			if err == io.EOF {
+				*bp = buf
+				return buf, bp, false, nil
+			}
+			*bp = buf
+			return nil, bp, false, err
+		}
+	}
+}
+
+func putRespSlice(bp *[]byte) {
+	buf := *bp
+	clear(buf)
+	if cap(buf) <= 64<<10 {
+		*bp = buf[:0]
+		respSlicePool.Put(bp)
+	}
+}
+
+// fastParseOKEnvelope extracts and validates the raw JSON result from a
+// standard 2xx Bot API envelope containing only "ok":true and "result":<val>.
+// Any non-standard shape, extra key, error response, or escape in key names
+// returns ok=false so decodeResponse falls back to encoding/json.
+func fastParseOKEnvelope(data []byte) (json.RawMessage, bool) {
+	n := len(data)
+	i := skipJSONSpace(data, 0)
+	if i >= n || data[i] != '{' {
+		return nil, false
+	}
+	i = skipJSONSpace(data, i+1)
+	var seenOK bool
+	var result []byte
+	for {
+		if i >= n || data[i] != '"' {
+			return nil, false
+		}
+		kStart := i + 1
+		i++
+		for i < n && data[i] != '"' {
+			if data[i] == '\\' || data[i] < 0x20 {
+				return nil, false
+			}
+			i++
+		}
+		if i >= n {
+			return nil, false
+		}
+		key := data[kStart:i]
+		i = skipJSONSpace(data, i+1)
+		if i >= n || data[i] != ':' {
+			return nil, false
+		}
+		i = skipJSONSpace(data, i+1)
+		if i >= n {
+			return nil, false
+		}
+		switch string(key) {
+		case "ok":
+			if seenOK || i+4 > n || data[i] != 't' || data[i+1] != 'r' || data[i+2] != 'u' || data[i+3] != 'e' {
+				return nil, false
+			}
+			seenOK = true
+			i += 4
+		case "result":
+			if result != nil {
+				return nil, false
+			}
+			end, valid := scanJSONValue(data, i)
+			if !valid {
+				return nil, false
+			}
+			result = data[i:end]
+			i = end
+		default:
+			return nil, false
+		}
+		i = skipJSONSpace(data, i)
+		if i >= n {
+			return nil, false
+		}
+		if data[i] == ',' {
+			i = skipJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			i = skipJSONSpace(data, i+1)
+			if i != n || !seenOK || len(result) == 0 {
+				return nil, false
+			}
+			if !json.Valid(data) {
+				return nil, false
+			}
+			return bytes.Clone(result), true
+		}
+		return nil, false
+	}
+}
+
+func skipJSONSpace(data []byte, i int) int {
+	for i < len(data) && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+		i++
+	}
+	return i
+}
+
+func scanJSONValue(data []byte, i int) (int, bool) {
+	n := len(data)
+	if i >= n {
+		return 0, false
+	}
+	switch data[i] {
+	case '"':
+		i++
+		for i < n {
+			c := data[i]
+			if c == '"' {
+				return i + 1, true
+			}
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			i++
+		}
+		return 0, false
+	case '{', '[':
+		depth := 0
+		for i < n {
+			switch data[i] {
+			case '"':
+				i++
+				for i < n {
+					c := data[i]
+					if c == '"' {
+						break
+					}
+					if c == '\\' {
+						i += 2
+						continue
+					}
+					i++
+				}
+				if i >= n {
+					return 0, false
+				}
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		start := i
+		for i < n && data[i] != ',' && data[i] != '}' && data[i] != ']' && data[i] != ' ' && data[i] != '\t' && data[i] != '\n' && data[i] != '\r' {
+			i++
+		}
+		return i, i > start
+	}
+}
+
 func (x *Client) decodeResponse(response *http.Response) (Result, *APIError, error) {
 	if response == nil {
 		return Result{}, nil, ErrResponse
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, x.value.maxResponse+1))
+	body, bp, exceeded, err := readResponseBody(response.Body, x.value.maxResponse)
+	defer putRespSlice(bp)
 	if err != nil {
 		return Result{}, nil, ErrResponse
 	}
-	defer clear(body)
-	if int64(len(body)) > x.value.maxResponse {
+	if exceeded {
 		return Result{}, nil, ErrLimit
+	}
+	if response.StatusCode >= 200 && response.StatusCode <= 299 {
+		if raw, ok := fastParseOKEnvelope(body); ok {
+			return Result{Raw: raw}, nil, nil
+		}
 	}
 	var envelope struct {
 		OK          *bool           `json:"ok"`
@@ -440,15 +801,17 @@ func (x *Client) decodeResponse(response *http.Response) (Result, *APIError, err
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 || !*envelope.OK {
 		apiError := &APIError{Code: envelope.ErrorCode, Description: envelope.Description}
-		if envelope.Parameters.RetryAfter > 0 {
-			apiError.RetryAfter = time.Duration(envelope.Parameters.RetryAfter) * time.Second
+		if seconds := envelope.Parameters.RetryAfter; seconds > math.MaxInt64/int64(time.Second) {
+			apiError.RetryAfter = time.Duration(math.MaxInt64)
+		} else if seconds > 0 {
+			apiError.RetryAfter = time.Duration(seconds) * time.Second
 		}
 		return Result{}, apiError, apiError
 	}
 	if len(envelope.Result) == 0 {
 		return Result{}, nil, ErrResponse
 	}
-	return Result{Raw: append(json.RawMessage(nil), envelope.Result...)}, nil, nil
+	return Result{Raw: envelope.Result}, nil, nil
 }
 
 func formValue(value any) (string, error) {
@@ -478,15 +841,10 @@ func validMethod(value string) bool {
 	if value == "" || len(value) > 128 {
 		return false
 	}
-	for _, character := range value {
-		if character < 'A' || character > 'Z' {
-			if character < 'a' || character > 'z' {
-				if character < '0' || character > '9' {
-					if character != '_' {
-						return false
-					}
-				}
-			}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
 		}
 	}
 	return true

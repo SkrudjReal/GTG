@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -359,14 +360,18 @@ func (x *Client) AnswerInline(ctx context.Context, identifier Bytes, results []I
 }
 
 func (x *Client) runPolling(ctx context.Context) error {
+	var updates []Update
 	for {
+		if cap(updates) > 1024 {
+			updates = nil // Release unusually large batches before the next long poll.
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		x.mu.Lock()
 		offset := x.config.offset
 		timeout := x.config.pollTimeout
-		allowed := append([]string(nil), x.config.allowedUpdates...)
+		allowed := x.config.allowedUpdates
 		x.mu.Unlock()
 		params := botapi.Params{"timeout": int64(timeout / time.Second)}
 		if offset != 0 {
@@ -382,19 +387,18 @@ func (x *Client) runPolling(ctx context.Context) error {
 			}
 			return err
 		}
-		updates, err := decodeBotUpdates(result.Raw)
+		updates, err = decodeBotUpdates(updates[:0], result.Raw)
 		if err != nil {
 			return err
 		}
 		for index := range updates {
 			update := updates[index]
+			updates[index].Release()
 			identifier := update.ID
 			if identifier < offset {
-				update.Release()
 				continue
 			}
 			err := x.config.router.Dispatch(ctx, update)
-			update.Release()
 			if err != nil {
 				return err
 			}
@@ -440,56 +444,28 @@ func (x *Client) runWebhook(ctx context.Context, listener net.Listener) error {
 	}
 }
 
-func decodeBotUpdates(data []byte) ([]Update, error) {
-	values, ok := arrayValues(data)
-	if !ok {
+func decodeBotUpdates(dst []Update, data []byte) ([]Update, error) {
+	if !json.Valid(data) {
 		return nil, ErrUpdate
 	}
-	updates := make([]Update, 0, len(values))
-	for _, value := range values {
-		update, err := DecodeBotUpdate(value)
-		if err != nil {
-			for index := range updates {
-				updates[index].Release()
-			}
-			return nil, err
-		}
-		updates = append(updates, update)
-	}
-	return updates, nil
-}
-
-func arrayValues(data []byte) ([][]byte, bool) {
 	index := skipSpace(data, 0)
-	if index >= len(data) || data[index] != '[' {
-		return nil, false
+	if data[index] != '[' {
+		return nil, ErrUpdate
 	}
-	index++
-	var result [][]byte
-	for {
-		index = skipSpace(data, index)
-		if index >= len(data) {
-			return nil, false
-		}
-		if data[index] == ']' {
-			return result, true
-		}
-		start := index
+	for index = skipSpace(data, index+1); data[index] != ']'; {
 		end, ok := scanValue(data, index)
 		if !ok {
-			return nil, false
+			return nil, ErrUpdate
 		}
-		result = append(result, data[start:end])
+		update, err := decodeValidBotUpdate(data[index:end:end])
+		if err != nil {
+			return nil, err
+		}
+		dst = append(dst, update)
 		index = skipSpace(data, end)
-		if index >= len(data) {
-			return nil, false
+		if data[index] == ',' {
+			index = skipSpace(data, index+1)
 		}
-		if data[index] == ']' {
-			return result, true
-		}
-		if data[index] != ',' {
-			return nil, false
-		}
-		index++
 	}
+	return dst, nil
 }

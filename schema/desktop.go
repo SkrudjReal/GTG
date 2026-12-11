@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -109,6 +110,16 @@ func NewDesktop(options DesktopOptions) (*DesktopStore, error) {
 }
 
 func (x *DesktopStore) Fetch(ctx context.Context) (DesktopBundle, error) {
+	return x.fetch(ctx, true)
+}
+
+// FetchCandidate fetches without replacing the on-disk cache. Validate and
+// compile the candidate before committing it with Restore.
+func (x *DesktopStore) FetchCandidate(ctx context.Context) (DesktopBundle, error) {
+	return x.fetch(ctx, false)
+}
+
+func (x *DesktopStore) fetch(ctx context.Context, persist bool) (DesktopBundle, error) {
 	cached, cachedErr := x.Load()
 	names := []string{"api.tl", "mtproto.tl"}
 	bodies := make(map[string][]byte, len(names))
@@ -141,8 +152,10 @@ func (x *DesktopStore) Fetch(ctx context.Context) (DesktopBundle, error) {
 		FetchedAt: x.now().UTC(),
 		Files:     metas,
 	}
-	if err := x.persist(bodies, meta); err != nil {
-		return DesktopBundle{}, fmt.Errorf("%w: %v", ErrDesktop, err)
+	if persist {
+		if err := x.persist(bodies, meta); err != nil {
+			return DesktopBundle{}, fmt.Errorf("%w: %v", ErrDesktop, err)
+		}
 	}
 	return DesktopBundle{API: bodies["api.tl"], MTProto: bodies["mtproto.tl"], Meta: meta}, nil
 }
@@ -268,12 +281,14 @@ func (x *DesktopStore) readMeta() (DesktopMeta, error) {
 }
 
 func layerFromTL(data []byte) (int, error) {
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "//") {
+	for len(data) != 0 {
+		var line []byte
+		line, data, _ = bytes.Cut(data, []byte{'\n'})
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, []byte("//")) {
 			continue
 		}
-		fields := strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, "//")))
+		fields := strings.Fields(string(line[2:]))
 		if len(fields) != 2 || fields[0] != "LAYER" {
 			continue
 		}

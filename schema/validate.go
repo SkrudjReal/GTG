@@ -140,8 +140,11 @@ func Validate(ctx context.Context, bundle DesktopBundle, options ValidateOptions
 		} else {
 			report.TDLibChecked = true
 			report.TDLibLayer = tdlibLayer
-			if tdlibLayer < options.BuiltinLayer {
+			if tdlibLayer+5 < options.BuiltinLayer {
 				return report, nil, fmt.Errorf("%w: tdlib layer %d below builtin %d", ErrValidate, tdlibLayer, options.BuiltinLayer)
+			}
+			if tdlibLayer < options.BuiltinLayer {
+				report.Warnings = append(report.Warnings, fmt.Sprintf("tdlib layer %d trails builtin layer %d", tdlibLayer, options.BuiltinLayer))
 			}
 			if tdlibLayer > bundle.Meta.Layer {
 				report.Warnings = append(report.Warnings, fmt.Sprintf("tdlib layer %d is ahead of desktop layer %d", tdlibLayer, bundle.Meta.Layer))

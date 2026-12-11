@@ -6,13 +6,15 @@ import (
 	"sync/atomic"
 
 	"github.com/i-execute/GTG/tl"
+	"github.com/i-execute/GTG/tlpack"
 )
 
 type Accepted struct {
-	Schema *tl.Schema
-	Layer  int
-	Report Report
-	Meta   DesktopMeta
+	Schema   *tl.Schema
+	Registry *tlpack.Registry
+	Layer    int
+	Report   Report
+	Meta     DesktopMeta
 }
 
 type Runtime struct {
@@ -25,9 +27,35 @@ type Runtime struct {
 }
 
 func NewRuntime(mode Mode, builtin *tl.Schema, builtinLayer int, allowLower bool) *Runtime {
-	value := &Runtime{mode: mode, allowLower: allowLower, builtin: &Accepted{Schema: builtin, Layer: builtinLayer}}
+	var reg *tlpack.Registry
+	if builtin != nil {
+		reg, _ = tlpack.Compile(builtin.Declarations())
+	}
+	value := &Runtime{mode: mode, allowLower: allowLower, builtin: &Accepted{Schema: builtin, Registry: reg, Layer: builtinLayer}}
 	value.current.Store(value.builtin)
 	return value
+}
+
+func NewBuiltinRuntime(mode Mode, allowLower bool) *Runtime {
+	value := &Runtime{
+		mode:       mode,
+		allowLower: allowLower,
+		builtin: &Accepted{
+			Schema:   Builtin(),
+			Registry: BuiltinRegistry(),
+			Layer:    BuiltinLayer(),
+		},
+	}
+	value.current.Store(value.builtin)
+	return value
+}
+
+func (x *Runtime) Registry() *tlpack.Registry {
+	cur := x.Current()
+	if cur == nil {
+		return nil
+	}
+	return cur.Registry
 }
 
 func (x *Runtime) Mode() Mode {
@@ -78,6 +106,15 @@ func (x *Runtime) Adopt(candidate *Accepted) error {
 		} else {
 			x.remember(nil)
 		}
+	}
+	if candidate.Registry == nil {
+		reg, err := tlpack.Compile(candidate.Schema.Declarations())
+		if err != nil {
+			err = fmt.Errorf("%w: compile registry: %v", ErrValidate, err)
+			x.remember(err)
+			return err
+		}
+		candidate.Registry = reg
 	}
 	x.current.Store(candidate)
 	return nil

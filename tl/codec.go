@@ -52,7 +52,20 @@ func (x *Schema) DecodeWithLimits(data []byte, limits Limits) (Dynamic, *Unknown
 }
 
 func (x *Schema) DecodeExpect(data []byte, expect string) (any, *Unknown, error) {
-	if _, ok := vectorElement(expect); ok {
+	_, vector := vectorElement(expect)
+	_, bare, bareErr := x.bareDeclaration(expect)
+	if bareErr != nil {
+		return nil, nil, bareErr
+	}
+	scalar := false
+	switch expect {
+	case "int", "long", "double", "string", "bytes", "int128", "int256":
+		scalar = true
+	}
+	if vector || scalar || bare {
+		if x == nil {
+			return nil, nil, ErrSchema
+		}
 		limits, ok := DefaultLimits().normalized()
 		if !ok {
 			return nil, nil, ErrCodec
@@ -122,6 +135,14 @@ func (x *Schema) decode(data []byte, limits Limits, borrowed bool) (Dynamic, *Un
 }
 
 func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[string]any) error {
+	if out.err != nil {
+		return out.err
+	}
+	if out.depth >= DefaultLimits().MaxDepth {
+		return ErrLimit
+	}
+	out.depth++
+	defer func() { out.depth-- }()
 	flags := make(map[string]uint32)
 	for _, field := range declaration.Fields {
 		if field.Type != "#" {
@@ -137,6 +158,42 @@ func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[
 			flags[field.Name] = 0
 		}
 	}
+	type flagGroup struct {
+		word string
+		bit  int
+	}
+	presence := func(field Field) bool {
+		if bareType(field.Type) == "true" {
+			return boolean(fields[field.Name])
+		}
+		_, ok := fields[field.Name]
+		return ok
+	}
+	groups := make(map[flagGroup][]Field, len(declaration.Fields))
+	for _, field := range declaration.Fields {
+		if field.Flag < 0 {
+			continue
+		}
+		word := optionalFlagName(field.Type)
+		group := flagGroup{word, field.Flag}
+		groups[group] = append(groups[group], field)
+	}
+	for _, members := range groups {
+		if len(members) < 2 {
+			continue
+		}
+		count := 0
+		for _, field := range members {
+			if presence(field) {
+				count++
+			}
+		}
+		if count != 0 && count != len(members) {
+			// multiple members share one flag bit (e.g. views/forwards):
+			// a partial group is not representable on the wire
+			return ErrCodec
+		}
+	}
 	for _, field := range declaration.Fields {
 		if field.Flag < 0 {
 			continue
@@ -146,9 +203,12 @@ func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[
 		if !ok {
 			return ErrCodec
 		}
-		_, present := fields[field.Name]
-		if bareType(field.Type) == "true" {
-			present = boolean(fields[field.Name])
+		present := presence(field)
+		for _, member := range groups[flagGroup{flagName, field.Flag}] {
+			if !presence(member) {
+				present = false
+				break
+			}
 		}
 		if present {
 			current |= 1 << field.Flag
@@ -176,10 +236,13 @@ func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[
 			return err
 		}
 	}
-	return nil
+	return out.err
 }
 
 func (x *Schema) encodeType(out *encoder, typeName string, value any) error {
+	if out.err != nil {
+		return out.err
+	}
 	switch typeName {
 	case "int":
 		integer, ok := signed32(value)
@@ -226,18 +289,25 @@ func (x *Schema) encodeType(out *encoder, typeName string, value any) error {
 		if !ok {
 			return ErrCodec
 		}
-		vector, ok := x.Declaration("vector")
-		if !ok {
-			return ErrCodec
+		if len(items) > DefaultLimits().MaxVector || out.depth >= DefaultLimits().MaxDepth {
+			return ErrLimit
 		}
-		out.u32(vector.Constructor)
+		out.depth++
+		defer func() { out.depth-- }()
+		if strings.HasPrefix(typeName, "Vector<") {
+			vector, ok := x.Declaration("vector")
+			if !ok {
+				return ErrCodec
+			}
+			out.u32(vector.Constructor)
+		}
 		out.u32(uint32(len(items)))
 		for _, value := range items {
 			if err := x.encodeType(out, item, value); err != nil {
 				return err
 			}
 		}
-		return nil
+		return out.err
 	}
 	object, ok := value.(Dynamic)
 	if !ok {
@@ -247,7 +317,17 @@ func (x *Schema) encodeType(out *encoder, typeName string, value any) error {
 	if !ok {
 		return ErrCodec
 	}
-	out.u32(declaration.Constructor)
+	barePlan, bare, err := x.bareDeclaration(typeName)
+	if err != nil {
+		return err
+	}
+	if bare {
+		if barePlan.Name != declaration.Name {
+			return ErrCodec
+		}
+	} else {
+		out.u32(declaration.Constructor)
+	}
 	return x.encodeFields(out, declaration, object.Fields)
 }
 
@@ -317,13 +397,19 @@ func (x *Schema) decodeType(in *decoder, typeName string) (any, *Unknown, error)
 		return in.fixed(32)
 	}
 	if item, ok := vectorElement(typeName); ok {
-		constructor, err := in.u32()
-		if err != nil {
-			return nil, nil, err
+		if !in.enter() {
+			return nil, nil, ErrLimit
 		}
-		vector, ok := x.Declaration("vector")
-		if !ok || constructor != vector.Constructor {
-			return nil, nil, ErrCodec
+		defer in.leave()
+		if strings.HasPrefix(typeName, "Vector<") {
+			constructor, err := in.u32()
+			if err != nil {
+				return nil, nil, err
+			}
+			vector, ok := x.Declaration("vector")
+			if !ok || constructor != vector.Constructor {
+				return nil, nil, ErrCodec
+			}
 		}
 		count, err := in.u32()
 		if err != nil {
@@ -346,6 +432,13 @@ func (x *Schema) decodeType(in *decoder, typeName string) (any, *Unknown, error)
 		}
 		return result, nil, nil
 	}
+	if plan, bare, err := x.bareDeclaration(typeName); bare || err != nil {
+		if err != nil {
+			return nil, nil, err
+		}
+		value, err := x.decodeDeclared(in, plan)
+		return value, nil, err
+	}
 	constructor, err := in.u32()
 	if err != nil {
 		return nil, nil, err
@@ -366,30 +459,47 @@ func (x *Schema) decodeType(in *decoder, typeName string) (any, *Unknown, error)
 }
 
 type encoder struct {
-	data []byte
+	data  []byte
+	depth int
+	err   error
 }
 
 func (x *encoder) u32(value uint32) {
 	var raw [4]byte
 	binary.LittleEndian.PutUint32(raw[:], value)
-	x.data = append(x.data, raw[:]...)
+	x.fixed(raw[:])
 }
 
 func (x *encoder) u64(value uint64) {
 	var raw [8]byte
 	binary.LittleEndian.PutUint64(raw[:], value)
-	x.data = append(x.data, raw[:]...)
+	x.fixed(raw[:])
+}
+
+func (x *encoder) fixed(value []byte) {
+	if x.err != nil {
+		return
+	}
+	if len(value) > DefaultLimits().MaxInput-len(x.data) {
+		x.err = ErrLimit
+		return
+	}
+	x.data = append(x.data, value...)
 }
 
 func (x *encoder) bytes(value []byte) {
-	if len(value) < 254 {
-		x.data = append(x.data, byte(len(value)))
-	} else {
-		x.data = append(x.data, 254, byte(len(value)), byte(len(value)>>8), byte(len(value)>>16))
+	if len(value) > 0xffffff {
+		x.err = ErrLimit
+		return
 	}
-	x.data = append(x.data, value...)
-	for len(x.data)&3 != 0 {
-		x.data = append(x.data, 0)
+	if len(value) < 254 {
+		x.fixed([]byte{byte(len(value))})
+	} else {
+		x.fixed([]byte{254, byte(len(value)), byte(len(value) >> 8), byte(len(value) >> 16)})
+	}
+	x.fixed(value)
+	for x.err == nil && len(x.data)&3 != 0 {
+		x.fixed([]byte{0})
 	}
 }
 
@@ -513,13 +623,38 @@ func vectorElement(value string) (string, bool) {
 	return "", false
 }
 
+func (s *Schema) bareDeclaration(typeName string) (Declaration, bool, error) {
+	name := strings.TrimPrefix(typeName, "%")
+	bare := name != typeName
+	if !bare && !strings.HasPrefix(name, "!") {
+		last := name[strings.LastIndexByte(name, '.')+1:]
+		bare = len(last) > 0 && last[0] >= 'a' && last[0] <= 'z'
+	}
+	// Primitives and vectors are handled separately by encode/decodeType.
+	switch name {
+	case "int", "long", "double", "string", "bytes", "int128", "int256", "true":
+		return Declaration{}, false, nil
+	}
+	if strings.HasPrefix(name, "vector<") || !bare {
+		return Declaration{}, false, nil
+	}
+	if decl, ok := s.Declaration(name); ok && !decl.Function {
+		return decl, true, nil
+	}
+	results := s.Result(name)
+	if len(results) != 1 || results[0].Function {
+		return Declaration{}, true, ErrSchema
+	}
+	return results[0], true, nil
+}
+
 func encodeFixed(out *encoder, value any, length int) error {
 	data, ok := value.([]byte)
 	if !ok || len(data) != length {
 		return ErrCodec
 	}
-	out.data = append(out.data, data...)
-	return nil
+	out.fixed(data)
+	return out.err
 }
 
 func signed32(value any) (int32, bool) {

@@ -61,7 +61,7 @@ func Webhook(handler UpdateHandler, options ...WebhookOption) (http.Handler, err
 			writer.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(request.Body, value.maxBody+1))
+		body, err := io.ReadAll(io.LimitReader(request.Body, limitWithSentinel(value.maxBody)))
 		if err != nil || int64(len(body)) > value.maxBody {
 			clear(body)
 			writer.WriteHeader(http.StatusRequestEntityTooLarge)

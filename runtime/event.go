@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/i-execute/GTG/tl"
 )
@@ -210,84 +213,263 @@ func DecodeBotUpdate(data []byte) (Update, error) {
 	if len(data) == 0 || !json.Valid(data) {
 		return Update{}, ErrUpdate
 	}
-	identifier, ok := objectField(data, "update_id")
-	if !ok {
-		return Update{}, ErrUpdate
-	}
-	id, ok := integer(identifier)
+	return decodeValidBotUpdate(data)
+}
+
+func decodeValidBotUpdate(data []byte) (Update, error) {
+	var (
+		idVal             []byte
+		msgData           []byte
+		editedMsgData     []byte
+		channelPostData   []byte
+		editedChannelData []byte
+		callbackData      []byte
+		inlineData        []byte
+		chosenInlineData  []byte
+		chatMemberData    []byte
+		myChatMemberData  []byte
+		reactionData      []byte
+	)
+	visitObjectFields(data, func(key, value []byte) {
+		switch string(key) {
+		case "update_id":
+			if idVal == nil {
+				idVal = value
+			}
+		case "message":
+			if msgData == nil {
+				msgData = value
+			}
+		case "edited_message":
+			if editedMsgData == nil {
+				editedMsgData = value
+			}
+		case "channel_post":
+			if channelPostData == nil {
+				channelPostData = value
+			}
+		case "edited_channel_post":
+			if editedChannelData == nil {
+				editedChannelData = value
+			}
+		case "callback_query":
+			if callbackData == nil {
+				callbackData = value
+			}
+		case "inline_query":
+			if inlineData == nil {
+				inlineData = value
+			}
+		case "chosen_inline_result":
+			if chosenInlineData == nil {
+				chosenInlineData = value
+			}
+		case "chat_member":
+			if chatMemberData == nil {
+				chatMemberData = value
+			}
+		case "my_chat_member":
+			if myChatMemberData == nil {
+				myChatMemberData = value
+			}
+		case "message_reaction":
+			if reactionData == nil {
+				reactionData = value
+			}
+		}
+	})
+	id, ok := integer(idVal)
 	if !ok || id < 0 {
 		return Update{}, ErrUpdate
 	}
 	result := Update{ID: id, Transport: TransportBotAPI, Raw: data}
-	result.Message = decodeMessageField(data, "message")
-	result.EditedMessage = decodeMessageField(data, "edited_message")
-	result.ChannelPost = decodeMessageField(data, "channel_post")
-	result.EditedChannelPost = decodeMessageField(data, "edited_channel_post")
-	if value, ok := objectField(data, "callback_query"); ok {
-		result.CallbackQuery = decodeCallbackQuery(value)
+	if msgData != nil {
+		result.Message = decodeMessage(msgData)
 	}
-	if value, ok := objectField(data, "inline_query"); ok {
-		result.InlineQuery = decodeInlineQuery(value)
+	if editedMsgData != nil {
+		result.EditedMessage = decodeMessage(editedMsgData)
 	}
-	if value, ok := objectField(data, "chosen_inline_result"); ok {
-		result.ChosenInlineResult = decodeChosenInlineResult(value)
+	if channelPostData != nil {
+		result.ChannelPost = decodeMessage(channelPostData)
 	}
-	if value, ok := objectField(data, "chat_member"); ok {
-		result.ChatMember = decodeChatMemberUpdate(value)
+	if editedChannelData != nil {
+		result.EditedChannelPost = decodeMessage(editedChannelData)
 	}
-	if value, ok := objectField(data, "my_chat_member"); ok {
-		result.MyChatMember = decodeChatMemberUpdate(value)
+	if callbackData != nil {
+		result.CallbackQuery = decodeCallbackQuery(callbackData)
 	}
-	if value, ok := objectField(data, "message_reaction"); ok {
-		result.Reactions = decodeBotMessageReaction(value)
+	if inlineData != nil {
+		result.InlineQuery = decodeInlineQuery(inlineData)
+	}
+	if chosenInlineData != nil {
+		result.ChosenInlineResult = decodeChosenInlineResult(chosenInlineData)
+	}
+	if chatMemberData != nil {
+		result.ChatMember = decodeChatMemberUpdate(chatMemberData)
+	}
+	if myChatMemberData != nil {
+		result.MyChatMember = decodeChatMemberUpdate(myChatMemberData)
+	}
+	if reactionData != nil {
+		result.Reactions = decodeBotMessageReaction(reactionData)
 	}
 	return result, nil
 }
 
-func decodeMessageField(data []byte, name string) *Message {
-	value, ok := objectField(data, name)
-	if !ok {
-		return nil
-	}
-	return decodeMessage(value)
-}
-
 func decodeMessage(data []byte) *Message {
-	identifier, ok := objectField(data, "message_id")
-	if !ok {
+	var (
+		hasText, hasService, hasMedia      bool
+		idVal, dateVal                     []byte
+		chatVal, fromVal, textVal          []byte
+		captionVal, entitiesVal, capEntVal []byte
+		replyVal, quoteVal, forwardVal     []byte
+		groupVal, spoilerVal, docVal       []byte
+	)
+	attrs := make(map[string]any)
+	visitObjectFields(data, func(key, value []byte) {
+		k := string(key)
+		if attrs != nil {
+			if name, ok := attributeName(k); ok {
+				v, ok := attributeValue(value, k == "chat" || k == "from")
+				if ok {
+					attrs[name] = v
+				} else {
+					attrs = nil
+				}
+			} else {
+				attrs = nil
+			}
+		}
+		switch k {
+		case "message_id":
+			if idVal == nil {
+				idVal = value
+			}
+		case "chat":
+			if chatVal == nil {
+				chatVal = value
+			}
+		case "date":
+			if dateVal == nil {
+				dateVal = value
+			}
+		case "from":
+			if fromVal == nil {
+				fromVal = value
+			}
+		case "text":
+			if !hasText {
+				hasText = true
+				textVal = value
+			}
+		case "caption":
+			if captionVal == nil {
+				captionVal = value
+			}
+		case "entities":
+			if entitiesVal == nil {
+				entitiesVal = value
+			}
+		case "caption_entities":
+			if capEntVal == nil {
+				capEntVal = value
+			}
+		case "reply_to_message":
+			if replyVal == nil {
+				replyVal = value
+			}
+		case "quote":
+			if quoteVal == nil {
+				quoteVal = value
+			}
+		case "forward_origin":
+			if forwardVal == nil {
+				forwardVal = value
+			}
+		case "media_group_id":
+			if groupVal == nil {
+				groupVal = value
+			}
+		case "has_media_spoiler":
+			if spoilerVal == nil {
+				spoilerVal = value
+			}
+		case "document":
+			if docVal == nil {
+				docVal = value
+			}
+			hasMedia = true
+		default:
+			if !hasService {
+				if _, ok := botServiceMarkers[k]; ok {
+					hasService = true
+				}
+			}
+			if !hasMedia {
+				if _, ok := botMediaMarkers[k]; ok {
+					hasMedia = true
+				}
+			}
+		}
+	})
+	id, ok := integer(idVal)
+	if !ok || id <= 0 || chatVal == nil {
 		return nil
 	}
-	id, ok := integer(identifier)
-	if !ok || id <= 0 {
-		return nil
-	}
-	chatValue, ok := objectField(data, "chat")
-	if !ok {
-		return nil
-	}
-	chat := decodeChat(chatValue)
+	chat := decodeChat(chatVal)
 	if chat.ID == 0 {
 		return nil
 	}
-	result := &Message{ID: id, Chat: chat, Raw: data}
-	var attrs map[string]any
-	if err := json.Unmarshal(data, &attrs); err == nil {
-		result.Attrs = attrs
-	}
-	if date, ok := objectField(data, "date"); ok {
-		result.Date, _ = integer(date)
-	}
-	if from, ok := objectField(data, "from"); ok {
-		value := decodeUser(from)
+	date, _ := integer(dateVal)
+	result := &Message{ID: id, Date: date, Chat: chat, Raw: data, Attrs: attrs}
+	if fromVal != nil {
+		value := decodeUser(fromVal)
 		if value.ID != 0 {
 			result.From = &value
 		}
 	}
-	applyBotMedia(result, data)
+	if len(textVal) >= 2 && textVal[0] == '"' && textVal[len(textVal)-1] == '"' {
+		result.Text = Bytes(textVal[1 : len(textVal)-1])
+	}
+	if len(captionVal) >= 2 && captionVal[0] == '"' && captionVal[len(captionVal)-1] == '"' {
+		result.Caption = Bytes(captionVal[1 : len(captionVal)-1])
+	}
+	if entitiesVal != nil {
+		result.Entities = decodeBotEntitiesValue(entitiesVal)
+	}
+	if capEntVal != nil {
+		result.CaptionEntities = decodeBotEntitiesValue(capEntVal)
+	}
+	if replyVal != nil {
+		result.Reply = decodeBotReplyValue(replyVal, quoteVal)
+	}
+	if forwardVal != nil {
+		result.Forward = decodeBotForwardValue(forwardVal)
+	}
+	if len(groupVal) > 1 && groupVal[0] == '"' {
+		result.GroupedID, _ = strconv.ParseInt(string(groupVal[1:len(groupVal)-1]), 10, 64)
+	}
+	if spoilerVal != nil {
+		result.HasSpoiler = bytes.Equal(spoilerVal, []byte("true"))
+	}
+	if hasService {
+		result.Kind = KindService
+	} else if hasMedia && decodeBotMedia(result, data) {
+		if result.Kind == KindPhoto && result.Media != nil && result.Media.Photo != nil && result.HasSpoiler {
+			result.Media.Photo.HasSpoiler = true
+		}
+		if result.Media != nil && result.Media.Document != nil && result.HasSpoiler {
+			result.Media.Document.HasSpoiler = true
+		}
+	} else if hasText {
+		result.Kind = KindText
+	} else {
+		result.Kind = KindUnknown
+	}
 	if result.Media != nil && result.Media.Document != nil && result.Media.Document.FileID != nil {
 		result.File = decodeFile(result.Media.Raw)
-	} else if document, ok := objectField(data, "document"); ok {
-		result.File = decodeFile(document)
+	} else if docVal != nil {
+		result.File = decodeFile(docVal)
 	}
 	return result
 }
@@ -407,6 +589,101 @@ func decodeFile(data []byte) *File {
 		result.Size, _ = integer(size)
 	}
 	return result
+}
+
+// The input has already passed json.Valid. Keep the public attribute map owned
+// and use encoding/json for escaped strings and compound values.
+func attributeName(key string) (string, bool) {
+	if !strings.ContainsRune(key, '\\') && utf8.ValidString(key) {
+		return key, true
+	}
+	var name string
+	err := json.Unmarshal([]byte(`"`+key+`"`), &name)
+	return name, err == nil
+}
+
+func attributeValue(raw []byte, flatObject bool) (any, bool) {
+	switch raw[0] {
+	case '"':
+		inner := raw[1 : len(raw)-1]
+		if bytes.IndexByte(inner, '\\') < 0 && utf8.Valid(inner) {
+			return string(inner), true
+		}
+	case 't':
+		return true, true
+	case 'f':
+		return false, true
+	case 'n':
+		return nil, true
+	case '{':
+		if flatObject {
+			fields := make(map[string]any)
+			visitObjectFields(raw, func(key, value []byte) {
+				if fields == nil {
+					return
+				}
+				name, ok := attributeName(string(key))
+				if !ok {
+					fields = nil
+					return
+				}
+				v, ok := attributeValue(value, false)
+				if !ok {
+					fields = nil
+					return
+				}
+				fields[name] = v
+			})
+			return fields, fields != nil
+		}
+	case '[':
+	default:
+		n, err := strconv.ParseFloat(string(raw), 64)
+		return n, err == nil
+	}
+	var v any
+	err := json.Unmarshal(raw, &v)
+	return v, err == nil
+}
+
+func visitObjectFields(data []byte, fn func(key, value []byte)) {
+	index := skipSpace(data, 0)
+	if index >= len(data) || data[index] != '{' {
+		return
+	}
+	index++
+	for {
+		index = skipSpace(data, index)
+		if index >= len(data) || data[index] == '}' {
+			return
+		}
+		keyStart := index
+		keyEnd, ok := scanString(data, index)
+		if !ok {
+			return
+		}
+		index = skipSpace(data, keyEnd)
+		if index >= len(data) || data[index] != ':' {
+			return
+		}
+		index = skipSpace(data, index+1)
+		valueStart := index
+		valueEnd, ok := scanValue(data, index)
+		if !ok {
+			return
+		}
+		if keyEnd-keyStart >= 2 {
+			fn(data[keyStart+1:keyEnd-1], data[valueStart:valueEnd])
+		}
+		index = skipSpace(data, valueEnd)
+		if index >= len(data) || data[index] == '}' {
+			return
+		}
+		if data[index] != ',' {
+			return
+		}
+		index++
+	}
 }
 
 func copyMessage(value *Message) *Message {
@@ -698,33 +975,15 @@ func stringField(data []byte, name string) Bytes {
 }
 
 func integer(data []byte) (int64, bool) {
-	if len(data) == 0 {
+	n, err := strconv.ParseInt(string(data), 10, 64)
+	if err != nil {
 		return 0, false
 	}
-	negative := false
-	index := 0
-	if data[0] == '-' {
-		negative = true
-		index++
-	}
-	if index == len(data) {
-		return 0, false
-	}
-	var value int64
-	for ; index < len(data); index++ {
-		if data[index] < '0' || data[index] > '9' || value > (1<<63-1)/10 {
-			return 0, false
-		}
-		value = value*10 + int64(data[index]-'0')
-	}
-	if negative {
-		return -value, true
-	}
-	return value, true
+	return n, true
 }
 
 func stringTokenEqual(token []byte, wanted string) bool {
-	return len(token) == len(wanted)+2 && token[0] == '"' && token[len(token)-1] == '"' && bytes.Equal(token[1:len(token)-1], []byte(wanted))
+	return len(token) == len(wanted)+2 && token[0] == '"' && token[len(token)-1] == '"' && string(token[1:len(token)-1]) == wanted
 }
 
 func skipSpace(data []byte, index int) int {

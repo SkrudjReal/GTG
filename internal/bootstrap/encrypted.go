@@ -8,11 +8,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/i-execute/GTG/internal/tlgen"
-	"github.com/i-execute/GTG/tl"
 )
 
 const (
@@ -26,15 +25,20 @@ const (
 var ErrEncrypted = errors.New("gtg: bootstrap encrypted exchange failed")
 
 type EncryptedSession struct {
+	stream      atomic.Pointer[Stream]
 	mu          sync.Mutex
 	connection  *Connection
-	box         *legacyMTProto
+	box         *packetBox
 	salt        [8]byte
+	saltGen     uint32
 	sessionID   [8]byte
 	offset      int64
 	messages    messageIDs
+	sent        sentIDRing
+	received    receivedIDs
 	sequence    uint32
 	futureSalts []FutureSalt
+	diag        *diagRing
 }
 
 func DialExistingAuth(ctx context.Context, endpoint string, transport Transport, authKey []byte, serverSalt [8]byte, timeOffset int64) (*EncryptedSession, error) {
@@ -53,13 +57,19 @@ func DialEncrypted(ctx context.Context, result AuthResult) (*EncryptedSession, e
 			return nil, err
 		}
 	}
-	box, err := newLegacyMTProto(result.AuthKey)
+	box, err := newPacketBox(result.AuthKey)
 	if err != nil {
 		_ = connection.Close()
 		return nil, ErrEncrypted
 	}
 	result.connection = nil
-	out := &EncryptedSession{connection: connection, box: box, salt: result.ServerSalt, offset: result.TimeOffset}
+	out := &EncryptedSession{
+		connection: connection,
+		box:        box,
+		salt:       result.ServerSalt,
+		offset:     result.TimeOffset,
+		diag:       newDiagRing(),
+	}
 	if _, err := io.ReadFull(rand.Reader, out.sessionID[:]); err != nil {
 		out.Close()
 		return nil, ErrEncrypted
@@ -76,6 +86,16 @@ func DialEncrypted(ctx context.Context, result AuthResult) (*EncryptedSession, e
 		return nil, err
 	}
 	return out, nil
+}
+
+// DiagSnapshot returns a secret-free bounded snapshot of recent wire frame
+// metadata (post-framing lengths, constructors, seq_no, msg_id deltas, salt
+// generations, and transport errors) for live diagnostics.
+func (x *EncryptedSession) DiagSnapshot() []FrameDiag {
+	if x == nil || x.diag == nil {
+		return nil
+	}
+	return x.diag.snapshot()
 }
 
 func (x *EncryptedSession) Salt() [8]byte {
@@ -100,6 +120,10 @@ func (x *EncryptedSession) Close() error {
 	if x == nil {
 		return nil
 	}
+	stream := x.stream.Load()
+	if stream != nil {
+		stream.Close()
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if x.box != nil {
@@ -110,49 +134,61 @@ func (x *EncryptedSession) Close() error {
 	clear(x.salt[:])
 	clear(x.futureSalts)
 	x.futureSalts = nil
+	x.sent.clear()
+	clear(x.received.heap)
+	x.received = receivedIDs{}
 	if x.connection != nil {
 		err := x.connection.Close()
 		x.connection = nil
+		if stream != nil && errors.Is(err, net.ErrClosed) {
+			return nil
+		}
 		return err
 	}
 	return nil
 }
 
 func (x *EncryptedSession) Ping(pingID uint64) error {
-	if x == nil || pingID == 0 {
-		return ErrEncrypted
-	}
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.connection == nil || x.box == nil {
+	return x.PingContext(context.Background(), pingID)
+}
+
+func (x *EncryptedSession) PingContext(ctx context.Context, pingID uint64) error {
+	if x == nil || ctx == nil || pingID == 0 {
 		return ErrEncrypted
 	}
 	body := make([]byte, 16)
 	binary.LittleEndian.PutUint32(body[:4], constructorPingDelayDisconnect)
 	binary.LittleEndian.PutUint64(body[4:12], pingID)
 	binary.LittleEndian.PutUint32(body[12:16], 30)
-	if _, err := x.write(body, true); err != nil {
+	defer clear(body)
+	_, messages, err := x.Exchange(ctx, body)
+	defer clearMessages(messages)
+	if err != nil {
 		return err
 	}
-	for index := 0; index < 8; index++ {
-		body, err := x.read()
-		if err != nil {
-			return err
-		}
-		matched := containsPong(body, pingID)
-		clear(body)
-		if matched {
+	for _, message := range messages {
+		if containsPong(message, pingID) {
 			return nil
 		}
 	}
 	return ErrEncrypted
 }
 
-func (x *EncryptedSession) Exchange(ctx context.Context, body []byte) (uint64, [][]byte, error) {
-	if x == nil || len(body) < 4 {
+func (x *EncryptedSession) Exchange(ctx context.Context, body []byte) (requestID uint64, messages [][]byte, err error) {
+	if x == nil || ctx == nil || len(body) < 4 {
 		return 0, nil, ErrEncrypted
 	}
+	if err := ctx.Err(); err != nil {
+		return 0, nil, err
+	}
+	if stream := x.stream.Load(); stream != nil {
+		return stream.Exchange(ctx, body)
+	}
 	x.mu.Lock()
+	if stream := x.stream.Load(); stream != nil {
+		x.mu.Unlock()
+		return stream.Exchange(ctx, body)
+	}
 	defer x.mu.Unlock()
 	if x.connection == nil || x.box == nil {
 		return 0, nil, ErrEncrypted
@@ -164,10 +200,29 @@ func (x *EncryptedSession) Exchange(ctx context.Context, body []byte) (uint64, [
 	if err := x.connection.SetDeadline(deadline); err != nil {
 		return 0, nil, err
 	}
+	connection := x.connection
+	cancelDone := make(chan struct{})
+	stopCancel := context.AfterFunc(ctx, func() {
+		_ = connection.SetDeadline(time.Now())
+		close(cancelDone)
+	})
+	defer func() {
+		if !stopCancel() {
+			<-cancelDone
+		}
+		if cause := ctx.Err(); cause != nil {
+			// An interrupted frame cannot safely be reused by the next RPC.
+			_ = connection.Close()
+			x.connection = nil
+			clearMessages(messages)
+			messages, err = nil, cause
+		}
+	}()
 	request := append([]byte(nil), body...)
 	defer clear(request)
-	requestID := uint64(0)
-	for retry := 0; retry < 2; retry++ {
+	requestID = 0
+	var lastServiceCode int32
+	for retry := 0; retry < maxServiceAttempts; retry++ {
 		work := append([]byte(nil), request...)
 		var err error
 		requestID, err = x.write(work, true)
@@ -176,23 +231,28 @@ func (x *EncryptedSession) Exchange(ctx context.Context, body []byte) (uint64, [
 		}
 		var collected [][]byte
 		for attempts := 0; attempts < 8; attempts++ {
-			response, messageID, err := x.readWithID()
+			frame, err := x.readFrame()
 			if err != nil {
 				clearMessages(collected)
 				return requestID, nil, err
 			}
-			messages := unpackMessages(response)
-			clear(response)
-			if len(messages) == 0 {
-				continue
-			}
+			messages := frameBodies(frame)
 			resend, rejected := x.acceptService(messages)
-			x.ack(messageID)
-			if containsRPCResult(messages, requestID) {
+			if err := x.ack(frame.acks); err != nil {
+				clearMessages(messages)
+				clearMessages(collected)
+				return requestID, nil, err
+			}
+			if containsResponse(messages, requestID) {
 				collected = append(collected, messages...)
 				return requestID, collected, nil
 			}
 			if resend {
+				for _, message := range messages {
+					if retry, id := retryService(message); retry && id == rejected {
+						lastServiceCode = int32(binary.LittleEndian.Uint32(message[16:20]))
+					}
+				}
 				clearMessages(messages)
 				if rejected == 0 || rejected == requestID {
 					clearMessages(collected)
@@ -204,17 +264,60 @@ func (x *EncryptedSession) Exchange(ctx context.Context, body []byte) (uint64, [
 		}
 		clearMessages(collected)
 	}
-	return requestID, nil, ErrEncrypted
+	return requestID, nil, serviceRetryFailure(lastServiceCode)
+}
+
+type sealedMeta struct {
+	id       uint64
+	seqNo    uint32
+	ctor     uint32
+	bodyLen  int
+	plainLen int
+	saltGen  uint32
 }
 
 func (x *EncryptedSession) write(body []byte, contentRelated bool) (uint64, error) {
-	if len(body) < 4 || len(body)&3 != 0 || len(body) > 1<<20 {
-		return 0, ErrEncrypted
+	meta, packet, err := x.sealMessageMeta(body, contentRelated)
+	if err != nil {
+		return 0, err
 	}
-	payload := make([]byte, 32+len(body))
+	defer clear(packet)
+	framedLen, err := x.connection.WritePacketTracked(packet)
+	if x.diag != nil {
+		entry := FrameDiag{
+			Direction:   "out",
+			Constructor: meta.ctor,
+			SeqNo:       meta.seqNo,
+			BodyLen:     meta.bodyLen,
+			PlainLen:    meta.plainLen,
+			CipherLen:   len(packet),
+			FramedLen:   framedLen,
+			SaltGen:     meta.saltGen,
+		}
+		if err != nil {
+			entry.Err = err.Error()
+		}
+		x.diag.record(entry, meta.id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return meta.id, nil
+}
+
+// sealMessageMeta requires mu. Socket writes are deliberately separate so the
+// streaming reader never waits for a mutex held by blocked network I/O.
+func (x *EncryptedSession) sealMessageMeta(body []byte, contentRelated bool) (sealedMeta, []byte, error) {
+	if len(body) < 4 || len(body)&3 != 0 || len(body) > 1<<20 {
+		return sealedMeta{}, nil, ErrEncrypted
+	}
+	ctor := binary.LittleEndian.Uint32(body[:4])
+	bodyLen := len(body)
+	payload := make([]byte, 32+bodyLen)
 	copy(payload[:8], x.salt[:])
 	copy(payload[8:16], x.sessionID[:])
 	messageID := x.messages.next(time.Now().Add(time.Duration(x.offset) * time.Second))
+	x.sent.record(messageID)
 	binary.LittleEndian.PutUint64(payload[16:24], messageID)
 	sequence := x.sequence * 2
 	if contentRelated {
@@ -222,66 +325,97 @@ func (x *EncryptedSession) write(body []byte, contentRelated bool) (uint64, erro
 		x.sequence++
 	}
 	binary.LittleEndian.PutUint32(payload[24:28], sequence)
-	binary.LittleEndian.PutUint32(payload[28:32], uint32(len(body)))
+	binary.LittleEndian.PutUint32(payload[28:32], uint32(bodyLen))
 	copy(payload[32:], body)
 	clear(body)
 	packet, err := x.box.seal(payload, true)
+	plainLen := len(payload)
 	clear(payload)
 	if err != nil {
-		return 0, ErrEncrypted
+		return sealedMeta{}, nil, ErrEncrypted
 	}
-	err = x.connection.WritePacket(packet)
-	clear(packet)
-	if err != nil {
-		return 0, err
-	}
-	return messageID, nil
+	return sealedMeta{
+		id:       messageID,
+		seqNo:    sequence,
+		ctor:     ctor,
+		bodyLen:  bodyLen,
+		plainLen: plainLen,
+		saltGen:  x.saltGen,
+	}, packet, nil
 }
 
-func (x *EncryptedSession) read() ([]byte, error) {
-	body, _, err := x.readWithID()
-	return body, err
-}
-
-func (x *EncryptedSession) readWithID() ([]byte, uint64, error) {
+func (x *EncryptedSession) readFrame() (*incomingFrame, error) {
 	for skips := 0; skips < 8; skips++ {
 		packet, err := x.connection.ReadPacket()
 		if err != nil {
-			return nil, 0, err
+			x.recordReadError(err)
+			return nil, err
 		}
 		if len(packet) < 24 {
 			clear(packet)
 			continue
 		}
-		plain, err := x.box.open(packet, true)
+		packet = encryptedTransportPacket(packet, x.connection.transport)
+		frame, err := x.decodeIncoming(packet)
 		clear(packet)
-		if err != nil || len(plain) < 36 {
-			clear(plain)
-			return nil, 0, ErrEncrypted
+		if err != nil {
+			x.recordReadError(err)
+			return nil, err
 		}
-		if binary.LittleEndian.Uint64(plain[8:16]) != binary.LittleEndian.Uint64(x.sessionID[:]) {
-			clear(plain)
-			return nil, 0, ErrEncrypted
+		if frame != nil {
+			return frame, nil
 		}
-		length := int(binary.LittleEndian.Uint32(plain[28:32]))
-		if length < 4 || length&3 != 0 || length > len(plain)-32 {
-			clear(plain)
-			return nil, 0, ErrEncrypted
-		}
-		messageID := binary.LittleEndian.Uint64(plain[16:24])
-		body := append([]byte(nil), plain[32:32+length]...)
-		clear(plain)
-		return body, messageID, nil
 	}
-	return nil, 0, ErrEncrypted
+	return nil, ErrEncrypted
 }
 
-func (x *EncryptedSession) ack(messageID uint64) {
-	body, err := tlgen.Schema().Encode(tl.Dynamic{Name: "msgs_ack", Fields: map[string]any{"msg_ids": []any{int64(messageID)}}})
-	if err != nil {
+func (x *EncryptedSession) recordReadError(err error) {
+	if x == nil || x.diag == nil || err == nil {
 		return
 	}
-	_, _ = x.write(body, false)
+	entry := FrameDiag{
+		Direction: "err",
+		SaltGen:   x.saltGen,
+		Err:       err.Error(),
+	}
+	var te *TransportError
+	if errors.As(err, &te) {
+		entry.TransportCode = te.Code
+	}
+	x.diag.record(entry, 0)
+}
+
+func acknowledgement(ids []uint64) []byte {
+	if len(ids) == 0 {
+		return nil
+	}
+	body := make([]byte, 12+len(ids)*8)
+	binary.LittleEndian.PutUint32(body, 0x62d6b459)
+	binary.LittleEndian.PutUint32(body[4:], 0x1cb5c415)
+	binary.LittleEndian.PutUint32(body[8:], uint32(len(ids)))
+	for i, id := range ids {
+		binary.LittleEndian.PutUint64(body[12+i*8:], id)
+	}
+	return body
+}
+
+func (x *EncryptedSession) ack(ids []uint64) error {
+	body := acknowledgement(ids)
+	if body == nil {
+		return nil
+	}
+	defer clear(body)
+	_, err := x.write(body, false)
+	return err
+}
+
+func containsPongResponse(messages [][]byte, requestID uint64) bool {
+	for _, body := range messages {
+		if len(body) == 20 && binary.LittleEndian.Uint32(body) == constructorPong && binary.LittleEndian.Uint64(body[4:12]) == requestID {
+			return true
+		}
+	}
+	return false
 }
 
 func unpackMessages(body []byte) [][]byte {
