@@ -178,11 +178,24 @@ TEXT ·sha256BlocksNI(SB), NOSPLIT, $0-32
 	MOVQ state+0(FP), DI
 	MOVQ data_base+8(FP), SI
 	MOVQ data_len+16(FP), DX
-	SHRQ    $0x06, DX
-	SHLQ    $0x06, DX
-	CMPQ    DX, $0x00
-	JEQ     sha256ni_m_done
-	ADDQ    SI, DX
+	ANDQ $-64, DX
+	JZ sha256ni_empty
+	ADDQ SI, DX
+	JMP ·sha256CompressNIRegs(SB)
+sha256ni_empty:
+	RET
+
+TEXT ·sha256BlockNI(SB), NOSPLIT, $0-16
+	MOVQ state+0(FP), DI
+	MOVQ block+8(FP), SI
+	LEAQ 64(SI), DX
+	JMP ·sha256CompressNIRegs(SB)
+
+// Assembly-only leaf shared with decryptIGEHashFused. DI points to the
+// eight-word state. [SI, DX) contains one or more complete SHA blocks.
+// Clobbers AX, SI, flags and X0-X10. Keep the remaining registers intact:
+// the fused caller holds its IGE chaining blocks and loop state there.
+TEXT ·sha256CompressNIRegs(SB), NOSPLIT|NOFRAME, $0
 	VMOVDQU (DI), X1
 	VMOVDQU 16(DI), X2
 	PSHUFD  $0xb1, X1, X1
@@ -362,201 +375,7 @@ sha256ni_m_loop:
 	PALIGNR $0x08, X7, X2
 	VMOVDQU X1, (DI)
 	VMOVDQU X2, 16(DI)
-
-sha256ni_m_done:
 	RET
-
-TEXT ·sha256BlockNI(SB), NOSPLIT, $0-16
-	MOVQ state+0(FP), DI
-	MOVQ block+8(FP), SI
-	MOVQ $64, DX
-	SHRQ    $0x06, DX
-	SHLQ    $0x06, DX
-	CMPQ    DX, $0x00
-	JEQ     sha256ni_done
-	ADDQ    SI, DX
-	VMOVDQU (DI), X1
-	VMOVDQU 16(DI), X2
-	PSHUFD  $0xb1, X1, X1
-	PSHUFD  $0x1b, X2, X2
-	VMOVDQA X1, X7
-	PALIGNR $0x08, X2, X1
-	PBLENDW $0xf0, X7, X2
-	VMOVDQA flip_mask<>+0(SB), X8
-	LEAQ    K256<>+0(SB), AX
-
-sha256ni_roundLoop:
-	VMOVDQA X1, X9
-	VMOVDQA X2, X10
-
-	VMOVDQU     (SI), X0
-	PSHUFB      X8, X0
-	VMOVDQA     X0, X3
-	PADDD       (AX), X0
-	SHA256RNDS2 X0, X1, X2
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	VMOVDQU     16(SI), X0
-	PSHUFB      X8, X0
-	VMOVDQA     X0, X4
-	PADDD       32(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X4, X3
-	VMOVDQU     32(SI), X0
-	PSHUFB      X8, X0
-	VMOVDQA     X0, X5
-	PADDD       64(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X5, X4
-	VMOVDQU     48(SI), X0
-	PSHUFB      X8, X0
-	VMOVDQA     X0, X6
-	PADDD       96(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X6, X7
-	PALIGNR     $0x04, X5, X7
-	PADDD       X7, X3
-	SHA256MSG2  X6, X3
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X6, X5
-	VMOVDQA     X3, X0
-	PADDD       128(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X3, X7
-	PALIGNR     $0x04, X6, X7
-	PADDD       X7, X4
-	SHA256MSG2  X3, X4
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X3, X6
-	VMOVDQA     X4, X0
-	PADDD       160(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X4, X7
-	PALIGNR     $0x04, X3, X7
-	PADDD       X7, X5
-	SHA256MSG2  X4, X5
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X4, X3
-	VMOVDQA     X5, X0
-	PADDD       192(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X5, X7
-	PALIGNR     $0x04, X4, X7
-	PADDD       X7, X6
-	SHA256MSG2  X5, X6
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X5, X4
-	VMOVDQA     X6, X0
-	PADDD       224(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X6, X7
-	PALIGNR     $0x04, X5, X7
-	PADDD       X7, X3
-	SHA256MSG2  X6, X3
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X6, X5
-	VMOVDQA     X3, X0
-	PADDD       256(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X3, X7
-	PALIGNR     $0x04, X6, X7
-	PADDD       X7, X4
-	SHA256MSG2  X3, X4
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X3, X6
-	VMOVDQA     X4, X0
-	PADDD       288(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X4, X7
-	PALIGNR     $0x04, X3, X7
-	PADDD       X7, X5
-	SHA256MSG2  X4, X5
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X4, X3
-	VMOVDQA     X5, X0
-	PADDD       320(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X5, X7
-	PALIGNR     $0x04, X4, X7
-	PADDD       X7, X6
-	SHA256MSG2  X5, X6
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X5, X4
-	VMOVDQA     X6, X0
-	PADDD       352(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X6, X7
-	PALIGNR     $0x04, X5, X7
-	PADDD       X7, X3
-	SHA256MSG2  X6, X3
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X6, X5
-	VMOVDQA     X3, X0
-	PADDD       384(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X3, X7
-	PALIGNR     $0x04, X6, X7
-	PADDD       X7, X4
-	SHA256MSG2  X3, X4
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	SHA256MSG1  X3, X6
-	VMOVDQA     X4, X0
-	PADDD       416(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X4, X7
-	PALIGNR     $0x04, X3, X7
-	PADDD       X7, X5
-	SHA256MSG2  X4, X5
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-	VMOVDQA     X5, X0
-	PADDD       448(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	VMOVDQA     X5, X7
-	PALIGNR     $0x04, X4, X7
-	PADDD       X7, X6
-	SHA256MSG2  X5, X6
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-
-	VMOVDQA     X6, X0
-	PADDD       480(AX), X0
-	SHA256RNDS2 X0, X1, X2
-	PSHUFD      $0x0e, X0, X0
-	SHA256RNDS2 X0, X2, X1
-
-	PADDD X9, X1
-	PADDD X10, X2
-
-	ADDQ $0x40, SI
-	CMPQ DX, SI
-	JNE  sha256ni_roundLoop
-
-	PSHUFD  $0x1b, X1, X1
-	PSHUFD  $0xb1, X2, X2
-	VMOVDQA X1, X7
-	PBLENDW $0xf0, X2, X1
-	PALIGNR $0x08, X7, X2
-	VMOVDQU X1, (DI)
-	VMOVDQU X2, 16(DI)
-
-sha256ni_done:
-	RET
-
 
 TEXT ·pbkdf2NIIterations(SB), NOSPLIT, $176-48
 	MOVQ state+0(FP), AX

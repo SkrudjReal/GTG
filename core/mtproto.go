@@ -478,42 +478,6 @@ func (x *MTProto) derive(messageKey *[16]byte, direction Direction) {
 }
 
 func (x *MTProto) openFused(dst, src []byte, direction Direction) bool {
-	// L1D-tiled decrypt+SHA256 path: uses the folded AES-NI decrypt kernel and
-	// multi-block SHA-NI on 8 KiB tiles (hot in 32 KiB L1D cache), avoiding both
-	// double-pass RAM traffic on large chunks and decryptIGEHashFused's per-64B spills.
-	if nativeSHA256Blocks != nil && sha256StateUseNative && nativeIGEPrepare != nil && nativeIGEDecrypt != nil && len(src) >= 4096 {
-		nativeIGEPrepare(&x.key, &x.engine.enc, &x.engine.dec)
-		offset := int(direction) * 8
-		x.hash.h = sha256InitialState()
-		copy(x.hash.x[:32], x.auth[88+offset:120+offset])
-		x.hash.nx = 32
-		x.hash.length = 32
-
-		const tileSize = 8192 // multiple of 64 and 16, stays hot in 32 KiB L1D
-		var iv [32]byte
-		iv = x.iv
-		var lastCT [16]byte
-		for pos := 0; pos < len(src); pos += tileSize {
-			end := pos + tileSize
-			if end > len(src) {
-				end = len(src)
-			}
-			// Save final ciphertext block before in-place decryption overwrites src.
-			copy(lastCT[:], src[end-16:end])
-			nativeIGEDecrypt(dst[pos:end], src[pos:end], &x.engine.dec, &iv)
-			x.hash.write(dst[pos:end])
-			copy(iv[:16], lastCT[:])
-			copy(iv[16:], dst[end-16:end])
-		}
-		x.hash.sumMessageKey(&x.actual)
-		clear(iv[:])
-		clear(lastCT[:])
-		clear(x.engine.enc[:])
-		clear(x.engine.dec[:])
-		clear(x.key[:])
-		clear(x.iv[:])
-		return true
-	}
 	if nativeMTProtoOpenFused == nil || nativeIGEPrepare == nil || nativeSHA256Block == nil || !sha256StateUseNative || len(src) < 4096 {
 		return false
 	}

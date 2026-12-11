@@ -1,7 +1,9 @@
 package core
 
+import "os"
+
 func init() {
-	if hasAESARM() {
+	if os.Getenv("GTG_KERNEL") != "purego" && hasAESARM() {
 		nativeIGEPrepare = expand256ARM
 		nativeIGEEncrypt = encryptIGEARM
 		nativeIGEDecrypt = decryptIGEARM
