@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/i-execute/GTG/core"
@@ -75,12 +76,12 @@ func TestTomorrowMethod(t *testing.T) {
 	// The fake zeroes the payload it sends; keep our own copy for the old-schema view.
 	replyCopy := append([]byte(nil), reply...)
 
-	sawTomorrow := false
+	var sawTomorrow atomic.Bool
 	server.SetHandler(func(request tl.Dynamic) ([]byte, error) {
 		if request.Name != "messages.sendFuture" {
 			return bootstrap.FakeDefaultResult(request.Name)
 		}
-		sawTomorrow = true
+		sawTomorrow.Store(true)
 		message, ok := request.Fields["message"].(string)
 		if !ok || message != "hi" {
 			t.Errorf("message field = %#v", request.Fields["message"])
@@ -110,7 +111,7 @@ func TestTomorrowMethod(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tomorrow's method must work by name: %v", err)
 	}
-	if !sawTomorrow {
+	if !sawTomorrow.Load() {
 		t.Fatal("wire fake never saw messages.sendFuture")
 	}
 	if expires := value.Get("expires"); expires != int32(123) {

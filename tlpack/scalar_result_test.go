@@ -3,6 +3,7 @@ package tlpack
 import (
 	"encoding/binary"
 	"math"
+	"reflect"
 	"testing"
 )
 
@@ -23,7 +24,9 @@ func TestScalarResultPrecisionAndLimits(t *testing.T) {
 	} {
 		t.Run(test.expr, func(t *testing.T) {
 			value, unknown, err := DecodeResult(reg, test.wire, Limits{}, test.expr)
-			if err != nil || unknown != nil || value.Kind() != test.want.Kind() || value.i != test.want.i || value.f != test.want.f || string(value.b) != string(test.want.b) {
+			got, gotOK := ValueToAny(value)
+			want, wantOK := ValueToAny(test.want)
+			if err != nil || unknown != nil || value.Kind() != test.want.Kind() || !gotOK || !wantOK || !reflect.DeepEqual(got, want) {
 				t.Fatal("scalar decode mismatch", value, err)
 			}
 			if _, _, err := DecodeResult(reg, test.wire[:len(test.wire)-1], Limits{}, test.expr); err == nil {
@@ -43,5 +46,23 @@ func TestScalarResultPrecisionAndLimits(t *testing.T) {
 	}
 	if n, _ := list[0].Int64(); n != -1 {
 		t.Fatal("signed long changed", n)
+	}
+}
+
+func TestDoublePreservesBits(t *testing.T) {
+	r := compileText(t, "scalar#aabbcc20 d:double = Scalar;\n")
+	plan, _ := r.PlanByName("scalar")
+	o := NewObject(plan)
+	for _, word := range []uint64{0, 1 << 63, 1, 0x7ff0000000000000, 0x7ff8000000000123, 0xfff0000000000001} {
+		o.Set("d", VFloat64(math.Float64frombits(word)).Copy())
+		wire, err := Encode(o)
+		if err != nil || len(wire) != 12 || binary.LittleEndian.Uint64(wire[4:]) != word {
+			t.Fatalf("encode %016x: %x %v", word, wire, err)
+		}
+		v, _, err := DecodeResult(r, wire[4:], Limits{}, "double")
+		x, ok := v.Float64()
+		if err != nil || !ok || math.Float64bits(x) != word {
+			t.Fatalf("decode %016x: %016x %v", word, math.Float64bits(x), err)
+		}
 	}
 }

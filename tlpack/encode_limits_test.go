@@ -52,6 +52,25 @@ func TestEncodeAppendPreservesUnalignedPrefix(t *testing.T) {
 	}
 }
 
+func TestEncodeAcrossShortMessageBoundary(t *testing.T) {
+	reg := compileText(t, "data#aabbcc21 body:bytes = Data;\n")
+	plan, _ := reg.PlanByName("data")
+	obj := NewObject(plan)
+	for _, n := range []int{0, 183, 187, 188, 254, 4096} {
+		payload := bytes.Repeat([]byte{0x71}, n)
+		obj.Set("body", BorrowBytes(payload))
+		want, err := EncodeTo(make([]byte, 0, n+12), obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := Encode(obj)
+		clear(payload)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("wire mismatch for %d payload bytes: %v", n, err)
+		}
+	}
+}
+
 func TestEncoderRejectsLengthTruncationAndOversizedOutput(t *testing.T) {
 	reg := compileText(t, "data#aabbcc21 first:bytes second:bytes = Data;\n")
 	plan, _ := reg.PlanByName("data")

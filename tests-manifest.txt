@@ -5,6 +5,7 @@ api/router_test.go
 auth/flow_test.go
 auth/store_test.go
 botapi/client_test.go
+botapi/response_limit_test.go
 botapi/unions_test.go
 client/bootstrap_test.go
 client/client_test.go
@@ -53,6 +54,7 @@ core/mtproto_inplace_test.go
 core/mtproto_pool_test.go
 core/obfuscation_test.go
 core/offline_chain_test.go
+core/open_fused_alloc_test.go
 core/primitives_test.go
 core/secret_chat_test.go
 core/testdata/local_key_vectors.csv
@@ -74,10 +76,13 @@ internal/bootstrap/service_exchange_test.go
 internal/bootstrap/service_test.go
 internal/bootstrap/stream_barrier_test.go
 internal/bootstrap/stream_frames_test.go
+internal/bootstrap/tracked_write_test.go
 internal/bootstrap/transport_error_test.go
 internal/bootstrap/transport_padded_test.go
 internal/bootstrap/websocket_test.go
 internal/tlparse/parse_test.go
+internal/tlparse/whitespace_test.go
+runtime/bot_attrs_test.go
 runtime/client_test.go
 runtime/context_matrix_test.go
 runtime/event_test.go
@@ -148,6 +153,7 @@ tlpack/encode_limits_test.go
 tlpack/fuzz_test.go
 tlpack/invalid_schema_test.go
 tlpack/method_result_test.go
+tlpack/object_storage_test.go
 tlpack/result_test.go
 tlpack/roundtrip_test.go
 tlpack/scalar_result_test.go

@@ -214,14 +214,10 @@ func TestInvokeEndToEndOverFake(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer server.Close()
-	var seenName string
-	var seenAction tl.Dynamic
+	seen := make(chan tl.Dynamic, 1)
 	server.SetHandler(func(request tl.Dynamic) ([]byte, error) {
-		seenName = request.Name
-		if action, ok := request.Fields["action"].(tl.Dynamic); ok {
-			seenAction = action
-		}
 		if request.Name == "messages.setTyping" {
+			seen <- request
 			payload, err := bootstrap.FakeDynamic("boolTrue", nil)
 			if err != nil {
 				return nil, err
@@ -248,11 +244,14 @@ func TestInvokeEndToEndOverFake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
-	if seenName != "messages.setTyping" {
-		t.Fatalf("seen = %q", seenName)
-	}
-	if seenAction.Name != "sendMessageTypingAction" {
-		t.Fatalf("action = %#v", seenAction)
+	select {
+	case request := <-seen:
+		action, ok := request.Fields["action"].(tl.Dynamic)
+		if !ok || action.Name != "sendMessageTypingAction" {
+			t.Fatalf("action = %#v", action)
+		}
+	default:
+		t.Fatal("wire fake did not observe messages.setTyping")
 	}
 	if result.Name() != "boolTrue" {
 		t.Fatalf("result = %q", result.Name())
