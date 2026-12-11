@@ -52,9 +52,9 @@ jobs:
       - name: verify checksums and obfuscated binaries
         run: |
           (cd dist && sha256sum -c SHA256SUMS)
-          for bin in dist/gtg-linux-amd64 dist/gtg-live-linux-amd64; do
+          for bin in dist/gtg-linux-amd64 dist/gtg-live-linux-amd64 dist/gtg-windows-amd64.exe dist/gtg-live-windows-amd64.exe; do
             [ -f "$bin" ] || continue
-            for pattern in 'api.telegram.org' '4ff9248ea6d2be566e492cc797e9a6ab' 'GTG_LIVE' 'i-execute' 'BEGIN RSA PRIVATE'; do
+            for pattern in 'api.telegram.org' '4ff9248ea6d2be566e492cc797e9a6ab' 'GTG_LIVE' 'i-execute' 'BEGIN RSA PRIVATE' 'messages.sendMessage' 'resPQ' '// LAYER ' '.enclave' 'enclave-ring0'; do
               count=$(grep -c "$pattern" "$bin" 2>/dev/null || true)
               if [ "$count" != "0" ]; then
                 printf 'unexpected plaintext pattern %s (%s hits) in %s\n' "$pattern" "$count" "$bin" >&2
