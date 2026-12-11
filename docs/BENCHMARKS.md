@@ -17,11 +17,11 @@ All three clients hit the same local HTTP/1.1 Keep-Alive mock Bot API server (`b
 
 | Metric | **GTG** (Go, optimized) | **teloxide 0.17** (Rust) | **aiogram 3.34** (Python) | GTG vs teloxide | GTG vs aiogram |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Cold start + `getMe`** *(median of 5 spawns)* | **19.6 ms** | 33.1 ms | 4,338.8 ms *(4.34 s)* | **1.69× faster** | **221× faster** |
-| **Sequential `sendMessage`** *(500 req)* | **5,674 req/s** | 5,481 req/s | 2,235 req/s | **1.04× faster** | **2.54× faster** |
-| **Concurrent `sendMessage` (32 workers, 2,000 req)** | **32,168 req/s** | 26,792 req/s | 2,238 req/s | **1.20× faster** | **14.4× faster** |
-| **End-to-end `getUpdates → Router → sendMessage`** *(1,000 msg)* | **5,202 msg/s** *(192.2 ms)* | 4,937 msg/s *(202.6 ms)* | 1,310 msg/s *(763.6 ms)* | **1.05× faster** | **3.97× faster** |
-| **Peak RSS** | 16.9 MiB | **13.5 MiB** | 175.4 MiB | +3.4 MiB | **10.4× less RAM** |
+| **Cold start + `getMe`** *(median of 5 spawns)* | **18.9 ms** | 33.0 ms | 4,361.4 ms *(4.36 s)* | **1.75× faster** | **231× faster** |
+| **Sequential `sendMessage`** *(500 req)* | **6,820 req/s** | 5,971 req/s | 2,106 req/s | **1.14× faster** | **3.24× faster** |
+| **Concurrent `sendMessage` (32 workers, 2,000 req)** | **35,253 req/s** *(p99 3.69 ms)* | 29,043 req/s *(p99 6.68 ms)* | 2,334 req/s *(p99 29.41 ms)* | **1.21× faster** | **15.1× faster** |
+| **End-to-end `getUpdates → Router → sendMessage`** *(1,000 msg)* | **6,080 msg/s** *(164.5 ms)* | 5,234 msg/s *(191.0 ms)* | 1,279 msg/s *(781.8 ms)* | **1.16× faster** | **4.75× faster** |
+| **Peak RSS** | 16.8 MiB | **13.5 MiB** | 174.9 MiB | +3.4 MiB | **10.4× less RAM** |
 
 ---
 
@@ -35,13 +35,13 @@ GTG is shown in **both** modes transparently:
 
 | Metric | **GTG (`mtproto` / `mtproto-reuse`)** | **grammers 0.12** (Rust) | **kurigram 2.2.28 + tgcrypto** (Python+C) | GTG vs grammers | GTG vs kurigram |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **MTProto 2.0 Crypto 64 B** *(enc+dec)* | **1,101,746 ops/s** *(0.91 µs)* | 717,072 ops/s *(1.39 µs)* | 112,225 ops/s *(8.91 µs)* | **1.54× faster** | **9.82× faster** |
-| **MTProto 2.0 Crypto 4 KiB** *(enc+dec)* | **81,126 ops/s — 316.9 MB/s** *(12.3 µs)* | 28,008 ops/s — 109.4 MB/s *(35.7 µs)* | 14,212 ops/s — 55.5 MB/s *(70.4 µs)* | **2.90× faster** | **5.71× faster** |
-| **MTProto 2.0 Crypto 512 KiB** *(file chunk)* | **662.8 ops/s — 331.4 MB/s** *(1.51 ms)* | 219.5 ops/s — 109.7 MB/s *(4.56 ms)* | 124.6 ops/s — 62.3 MB/s *(8.03 ms)* | **3.02× faster** | **5.32× faster** |
-| **TL `messages.sendMessage`** *(enc+dec)* | `mtproto`: 704,630 ops/s *(1.42 µs)* · **`reuse`: 2,313,679 ops/s** *(0.43 µs, 0 allocs)* | 2,138,900 ops/s *(0.47 µs)* | 126,775 ops/s *(7.89 µs)* | **1.08× faster** (`reuse`) | **18.3× faster** (`reuse`) |
-| **TL `upload.saveBigFilePart` 512 KiB** *(enc+dec)* | `mtproto`: 4.40 GB/s · **`reuse`: 42.37 GB/s** *(84,737 ops/s, 0 allocs)* | 16.56 GB/s *(33,125 ops/s)* | 5.22 GB/s *(10,432 ops/s)* | **2.56× faster** (`reuse`) | **8.12× faster** (`reuse`) |
-| **Full MTProto 2.0 wire pipeline** *(TL enc → enc+dec → TL dec)* | `mtproto`: 396,678 ops/s *(2.52 µs)* · **`reuse`: 675,327 ops/s** *(1.48 µs)* | 495,696 ops/s *(2.02 µs)* | 38,669 ops/s *(25.86 µs)* | **1.36× faster** (`reuse`) | **17.5× faster** (`reuse`) |
-| **Peak RSS** | `mtproto`: 31.5 MiB · **`reuse`: 18.2 MiB** *(Layer 236 compile: 11.5 ms)* | **10.4 MiB** | 83.4 MiB | +7.8 MiB | **4.58× less RAM** |
+| **MTProto 2.0 Crypto 64 B** *(enc+dec)* | **1,168,347 ops/s** *(0.86 µs)* | 749,016 ops/s *(1.34 µs)* | 110,940 ops/s *(9.01 µs)* | **1.56× faster** | **10.5× faster** |
+| **MTProto 2.0 Crypto 4 KiB** *(enc+dec)* | **82,995 ops/s — 324.2 MB/s** *(12.0 µs)* | 30,624 ops/s — 119.6 MB/s *(32.7 µs)* | 14,468 ops/s — 56.5 MB/s *(69.1 µs)* | **2.71× faster** | **5.74× faster** |
+| **MTProto 2.0 Crypto 512 KiB** *(file chunk)* | **680.6 ops/s — 340.3 MB/s** *(1.47 ms)* | 242.6 ops/s — 121.3 MB/s *(4.12 ms)* | 126.6 ops/s — 63.3 MB/s *(7.90 ms)* | **2.81× faster** | **5.38× faster** |
+| **TL `messages.sendMessage`** *(enc+dec)* | `mtproto`: 1,302,300 ops/s *(0.77 µs)* · **`reuse`: 4,746,310 ops/s** *(0.21 µs, 0 allocs)* | 2,461,817 ops/s *(0.41 µs)* | 115,860 ops/s *(8.63 µs)* | **1.93× faster** (`reuse`) | **41.0× faster** (`reuse`) |
+| **TL `upload.saveBigFilePart` 512 KiB** *(enc+dec)* | `mtproto`: 4.78 GB/s · **`reuse`: 45.15 GB/s** *(90,309 ops/s, 0 allocs)* | 17.48 GB/s *(34,953 ops/s)* | 5.68 GB/s *(11,368 ops/s)* | **2.58× faster** (`reuse`) | **7.94× faster** (`reuse`) |
+| **Full MTProto 2.0 wire pipeline** *(TL enc → enc+dec → TL dec)* | `mtproto`: **590,098 ops/s** *(1.69 µs)* · **`reuse`: 905,444 ops/s** *(1.10 µs)* | 520,001 ops/s *(1.92 µs)* | 40,352 ops/s *(24.78 µs)* | **1.74× faster** (`reuse`) · **1.13×** (`fresh`) | **22.4× faster** (`reuse`) |
+| **Peak RSS** | `mtproto`: 25.1 MiB · **`reuse`: 14.95 MiB** *(Layer 236 compile: 6.3 ms)* | **10.37 MiB** | 83.23 MiB | +4.6 MiB | **5.57× less RAM** |
 
 ---
 
@@ -62,6 +62,6 @@ From the repository root, run the Go driver in separate processes to measure pea
 
 ## Engineering Takeaways
 
-1. **Bot API**: After adding flat-`Params` JSON fast paths, bounded buffer pooling, and zero-copy update/router dispatch, **GTG beats Rust `teloxide 0.17` across all speed metrics** (cold start 1.69×, 32-worker throughput +20%, end-to-end update dispatch +5.4%) and outperforms Python `aiogram 3.34` by **14.4×** under concurrency and **10.4×** on peak RSS.
-2. **MTProto 2.0 Cryptography**: Bounding outbound random padding to `[12, 64]` bytes (keeping randomization and preventing Telegram `-404`), eliminating intermediate digest/key copies, and optimizing single-block 52-byte KDF hashing pushed 64 B MTProto 2.0 crypto from 680k to **1.10M ops/s (0.91 µs)** — **GTG now beats Rust `grammers-crypto` across all three packet sizes (1.54× on 64 B, 2.90× on 4 KiB, 3.02× on 512 KiB)**.
-3. **Zero-Codegen `tlpack` vs Static Rust Codegen**: With single-pass `EncodedSize`/`EncodeTo`, `[16]*Object` stack cycle checking, and `DecodeWithArena` (`0 allocs/op`), **dynamic zero-codegen `tlpack` beats Rust's statically generated `grammers-tl-types` on both small (`2.31M` vs `2.14M ops/s`) and 512 KiB (`42.4` vs `16.6 GB/s`) round-trips, as well as on the full MTProto 2.0 wire pipeline (`675k` vs `496k ops/s`, 1.36× faster)** — while compiling `.tl` schemas at runtime in **11.5 ms** with **18.2 MiB** peak RSS (-47% vs pre-optimization 34.1 MiB).
+1. **Bot API**: Precomputed request URL templates, pooled bounded body reads, zero-reflection fast-path `{"ok":true,"result":...}` envelope parsing, single-pass JSON update/message scanning, and zero-copy router dispatch push **GTG decisively past Rust `teloxide 0.17` on every speed metric** (cold start 1.75×, sequential +14%, 32-worker throughput +21% with 1.8× lower p99, end-to-end dispatch +16%) and ahead of Python `aiogram 3.34` by **15.1×** under concurrency and **10.4×** on peak RSS.
+2. **MTProto 2.0 Cryptography**: Multi-block `amd64` SHA-NI (`sha256BlocksNI`), encrypt-only AES-256 key expansion (`expand256EncAESNI`, skipping `AESIMC` on seal), direct KDF writes, and 8 KiB L1D-tiled folded AES-NI + SHA-NI decryption drive **1.17M ops/s (0.86 µs)** on 64 B packets and **340 MB/s** on 512 KiB chunks — **1.56× to 2.81× faster than Rust `grammers-crypto` across all sizes**.
+3. **Zero-Codegen `tlpack` vs Static Rust Codegen**: Flat open-addressed constructor lookup, contiguous plan/op/field slabs, compact 56-byte `Value` with zero-alloc `VString`, dirty-bit zero-flags fast paths in encode/decode/reset, and lazy `schema.BuiltinRegistry()` initialization make **dynamic zero-codegen `tlpack` nearly 2× faster than Rust's statically generated `grammers-tl-types` (`4.75M` vs `2.46M ops/s`, `45.2` vs `17.5 GB/s`, `0 allocs/op`)** and **1.74× faster on the full MTProto 2.0 wire pipeline (`905k` vs `520k ops/s`)** — even GTG's fresh-allocating path (`590k ops/s`) beats `grammers` (`520k ops/s`) while compiling the embedded Layer 236 `.tl` schema at runtime in **6.3 ms** with **14.95 MiB** peak RSS.
