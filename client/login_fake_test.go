@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -164,7 +165,7 @@ func loginAlgoValue(state *fakeSrpState) tl.Dynamic {
 
 // loginHandler builds the auth flow handler. requirePassword makes signIn
 // answer SESSION_PASSWORD_NEEDED until checkPassword succeeds.
-func loginHandler(state *fakeSrpState, requirePassword bool, authorized *bool) bootstrap.FakeHandler {
+func loginHandler(state *fakeSrpState, requirePassword bool, authorized *atomic.Bool) bootstrap.FakeHandler {
 	return func(request tl.Dynamic) ([]byte, error) {
 		switch request.Name {
 		case "auth.sendCode":
@@ -173,14 +174,14 @@ func loginHandler(state *fakeSrpState, requirePassword bool, authorized *bool) b
 				"phone_code_hash": "fake-code-hash",
 			}})
 		case "auth.signIn":
-			if requirePassword && !*authorized {
+			if requirePassword && !authorized.Load() {
 				return encodeFakeResult(fakeRpcError(401, "SESSION_PASSWORD_NEEDED"))
 			}
 			code, _ := request.Fields["phone_code"].(string)
 			if code != "12345" {
 				return encodeFakeResult(fakeRpcError(400, "CODE_INVALID"))
 			}
-			*authorized = true
+			authorized.Store(true)
 			return encodeFakeResult(fakeAuthorization(424242))
 		case "account.getPassword":
 			return encodeFakeResult(tl.Dynamic{Name: "account.password", Fields: map[string]any{
@@ -199,7 +200,7 @@ func loginHandler(state *fakeSrpState, requirePassword bool, authorized *bool) b
 			if !state.verifyM1(a, m1) {
 				return encodeFakeResult(fakeRpcError(400, "PASSWORD_HASH_INVALID"))
 			}
-			*authorized = true
+			authorized.Store(true)
 			return encodeFakeResult(fakeAuthorization(424242))
 		default:
 			return bootstrap.FakeDefaultResult(request.Name)
@@ -209,9 +210,9 @@ func loginHandler(state *fakeSrpState, requirePassword bool, authorized *bool) b
 
 func TestLoginFlowFake(t *testing.T) {
 	state := newFakeSrpState(t)
-	authorized := false
 
 	t.Run("send_code_and_sign_in", func(t *testing.T) {
+		var authorized atomic.Bool
 		_, connection, _ := startFakeClient(t, loginHandler(state, false, &authorized))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -225,7 +226,7 @@ func TestLoginFlowFake(t *testing.T) {
 	})
 
 	t.Run("two_factor_srp", func(t *testing.T) {
-		authorized = false
+		var authorized atomic.Bool
 		_, connection, _ := startFakeClient(t, loginHandler(state, true, &authorized))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -241,19 +242,19 @@ func TestLoginFlowFake(t *testing.T) {
 		if wrongErr == nil || IsPasswordNeeded(wrongErr) {
 			t.Fatalf("wrong password must fail with PASSWORD_HASH_INVALID, got %v", wrongErr)
 		}
-		if authorized {
+		if authorized.Load() {
 			t.Fatal("wrong password must not authorize")
 		}
 		if err := connection.CheckPassword(ctx, loginTestPassword); err != nil {
 			t.Fatalf("checkPassword: %v", err)
 		}
-		if !authorized {
+		if !authorized.Load() {
 			t.Fatal("server did not accept the SRP proof")
 		}
 	})
 
 	t.Run("invalid_code", func(t *testing.T) {
-		authorized = false
+		var authorized atomic.Bool
 		_, connection, _ := startFakeClient(t, loginHandler(state, false, &authorized))
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
