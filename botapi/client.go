@@ -635,7 +635,7 @@ func fastParseOKEnvelope(data []byte) (json.RawMessage, bool) {
 		return nil, false
 	}
 	i = skipJSONSpace(data, i+1)
-	var seenOK, okVal bool
+	var seenOK bool
 	var result []byte
 	for {
 		if i >= n || data[i] != '"' {
@@ -667,7 +667,6 @@ func fastParseOKEnvelope(data []byte) (json.RawMessage, bool) {
 				return nil, false
 			}
 			seenOK = true
-			okVal = true
 			i += 4
 		case "result":
 			if result != nil {
@@ -692,10 +691,10 @@ func fastParseOKEnvelope(data []byte) (json.RawMessage, bool) {
 		}
 		if data[i] == '}' {
 			i = skipJSONSpace(data, i+1)
-			if i != n || !seenOK || !okVal || len(result) == 0 {
+			if i != n || !seenOK || len(result) == 0 {
 				return nil, false
 			}
-			if !json.Valid(result) {
+			if !json.Valid(data) {
 				return nil, false
 			}
 			return bytes.Clone(result), true
@@ -802,8 +801,10 @@ func (x *Client) decodeResponse(response *http.Response) (Result, *APIError, err
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 || !*envelope.OK {
 		apiError := &APIError{Code: envelope.ErrorCode, Description: envelope.Description}
-		if envelope.Parameters.RetryAfter > 0 {
-			apiError.RetryAfter = time.Duration(envelope.Parameters.RetryAfter) * time.Second
+		if seconds := envelope.Parameters.RetryAfter; seconds > math.MaxInt64/int64(time.Second) {
+			apiError.RetryAfter = time.Duration(math.MaxInt64)
+		} else if seconds > 0 {
+			apiError.RetryAfter = time.Duration(seconds) * time.Second
 		}
 		return Result{}, apiError, apiError
 	}
