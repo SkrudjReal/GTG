@@ -372,7 +372,14 @@ func (x *Message) WebPage() *WebPageMedia {
 
 func decodeBotEntities(data []byte, name string) []Entity {
 	value, ok := objectField(data, name)
-	if !ok || len(value) < 2 || value[0] != '[' {
+	if !ok {
+		return nil
+	}
+	return decodeBotEntitiesValue(value)
+}
+
+func decodeBotEntitiesValue(value []byte) []Entity {
+	if len(value) < 2 || value[0] != '[' {
 		return nil
 	}
 	items := scanArray(value)
@@ -382,24 +389,41 @@ func decodeBotEntities(data []byte, name string) []Entity {
 	result := make([]Entity, 0, len(items))
 	for _, item := range items {
 		entity := Entity{Raw: append([]byte(nil), item...)}
-		entity.Type = string(stringField(item, "type"))
-		if offset, ok := objectField(item, "offset"); ok {
-			value, _ := integer(offset)
-			entity.Offset = int(value)
-		}
-		if length, ok := objectField(item, "length"); ok {
-			value, _ := integer(length)
-			entity.Length = int(value)
-		}
-		entity.URL = string(stringField(item, "url"))
-		entity.Language = string(stringField(item, "language"))
-		entity.CustomEmojiID = string(stringField(item, "custom_emoji_id"))
-		if user, ok := objectField(item, "user"); ok {
-			value := decodeUser(user)
-			if value.ID != 0 {
-				entity.User = &value
+		visitObjectFields(item, func(key, val []byte) {
+			switch string(key) {
+			case "type":
+				if entity.Type == "" {
+					entity.Type = string(unquoteRaw(val))
+				}
+			case "offset":
+				if v, ok := integer(val); ok {
+					entity.Offset = int(v)
+				}
+			case "length":
+				if v, ok := integer(val); ok {
+					entity.Length = int(v)
+				}
+			case "url":
+				if entity.URL == "" {
+					entity.URL = string(unquoteRaw(val))
+				}
+			case "language":
+				if entity.Language == "" {
+					entity.Language = string(unquoteRaw(val))
+				}
+			case "custom_emoji_id":
+				if entity.CustomEmojiID == "" {
+					entity.CustomEmojiID = string(unquoteRaw(val))
+				}
+			case "user":
+				if entity.User == nil {
+					user := decodeUser(val)
+					if user.ID != 0 {
+						entity.User = &user
+					}
+				}
 			}
-		}
+		})
 		result = append(result, entity)
 	}
 	return result
@@ -446,11 +470,16 @@ func decodeBotReply(data []byte) *ReplyInfo {
 	if !ok {
 		return nil
 	}
+	quote, _ := objectField(data, "quote")
+	return decodeBotReplyValue(value, quote)
+}
+
+func decodeBotReplyValue(value, quote []byte) *ReplyInfo {
 	result := &ReplyInfo{Raw: append([]byte(nil), value...)}
 	if identifier, ok := objectField(value, "message_id"); ok {
 		result.MessageID, _ = integer(identifier)
 	}
-	if quote, ok := objectField(data, "quote"); ok {
+	if len(quote) > 0 {
 		result.Quote = stringField(quote, "text")
 	}
 	return result
@@ -461,32 +490,46 @@ func decodeBotForward(data []byte) *ForwardInfo {
 	if !ok {
 		return nil
 	}
+	return decodeBotForwardValue(value)
+}
+
+func decodeBotForwardValue(value []byte) *ForwardInfo {
 	result := &ForwardInfo{Raw: append([]byte(nil), value...)}
-	if date, ok := objectField(value, "date"); ok {
-		result.Date, _ = integer(date)
-	}
-	result.Signature = stringField(value, "author_signature")
-	if sender, ok := objectField(value, "sender_user"); ok {
-		user := decodeUser(sender)
-		if user.ID != 0 {
-			result.FromUser = &user
+	visitObjectFields(value, func(key, val []byte) {
+		switch string(key) {
+		case "date":
+			if result.Date == 0 {
+				result.Date, _ = integer(val)
+			}
+		case "author_signature":
+			if result.Signature == nil {
+				result.Signature = unquoteRaw(val)
+			}
+		case "sender_user":
+			if result.FromUser == nil {
+				user := decodeUser(val)
+				if user.ID != 0 {
+					result.FromUser = &user
+				}
+			}
+		case "sender_user_name":
+			if len(result.FromName) == 0 {
+				result.FromName = unquoteRaw(val)
+			}
+		case "sender_chat":
+			if result.FromChat == nil {
+				chat := decodeChat(val)
+				if chat.ID != 0 {
+					result.FromChat = &chat
+				}
+			}
+		case "chat":
+			decoded := decodeChat(val)
+			if decoded.ID != 0 {
+				result.FromChat = &decoded
+			}
 		}
-	}
-	if name := stringField(value, "sender_user_name"); len(name) > 0 {
-		result.FromName = name
-	}
-	if sender, ok := objectField(value, "sender_chat"); ok {
-		chat := decodeChat(sender)
-		if chat.ID != 0 {
-			result.FromChat = &chat
-		}
-	}
-	if chat, ok := objectField(value, "chat"); ok {
-		decoded := decodeChat(chat)
-		if decoded.ID != 0 {
-			result.FromChat = &decoded
-		}
-	}
+	})
 	return result
 }
 
@@ -764,21 +807,36 @@ func (m *Message) botField(name string) ([]byte, bool) {
 	return objectField(m.Raw, name)
 }
 
+var botMediaMarkers = map[string]struct{}{
+	"sticker": {}, "animation": {}, "photo": {}, "video": {}, "voice": {}, "video_note": {},
+	"audio": {}, "document": {}, "venue": {}, "location": {}, "contact": {}, "poll": {},
+	"dice": {}, "game": {}, "story": {},
+}
+
+var botServiceMarkers = map[string]struct{}{
+	"new_chat_members": {}, "left_chat_member": {}, "new_chat_title": {}, "new_chat_photo": {}, "delete_chat_photo": {},
+	"group_chat_created": {}, "supergroup_chat_created": {}, "channel_chat_created": {}, "migrate_from_chat_id": {},
+	"migrate_to_chat_id": {}, "pinned_message": {}, "invoice": {}, "successful_payment": {}, "connected_website": {},
+	"write_access_allowed": {}, "forum_topic_created": {}, "forum_topic_edited": {}, "forum_topic_closed": {},
+	"forum_topic_reopened": {}, "video_chat_started": {}, "video_chat_ended": {}, "video_chat_participants_invited": {},
+	"video_chat_scheduled": {}, "message_auto_delete_timer_changed": {}, "proximity_alert_triggered": {},
+	"chat_background_set": {}, "gift": {}, "giveaway_created": {}, "giveaway_completed": {}, "giveaway_winners": {},
+	"boost_added": {}, "shared": {}, "chat_shared": {}, "users_shared": {}, "checklist": {}, "checklist_tasks_added": {},
+	"checklist_tasks_done": {}, "general_forum_topic_hidden": {}, "general_forum_topic_unhidden": {},
+	"paid_message_price_changed": {}, "paid_messages_waived": {}, "direct_message_price_changed": {},
+	"rich_message": {}, "widget": {}, "ton_wallet_transfer": {}, "unique_gift": {}, "gift_upgrade_sent": {},
+}
+
 func decodeBotService(message *Message) bool {
-	markers := []string{
-		"new_chat_members", "left_chat_member", "new_chat_title", "new_chat_photo", "delete_chat_photo",
-		"group_chat_created", "supergroup_chat_created", "channel_chat_created", "migrate_from_chat_id",
-		"migrate_to_chat_id", "pinned_message", "invoice", "successful_payment", "connected_website",
-		"write_access_allowed", "forum_topic_created", "forum_topic_edited", "forum_topic_closed",
-		"forum_topic_reopened", "video_chat_started", "video_chat_ended", "video_chat_participants_invited",
-		"video_chat_scheduled", "message_auto_delete_timer_changed", "proximity_alert_triggered",
-		"chat_background_set", "gift", "giveaway_created", "giveaway_completed", "giveaway_winners",
-		"boost_added", "shared", "chat_shared", "users_shared", "checklist", "checklist_tasks_added",
-		"checklist_tasks_done", "general_forum_topic_hidden", "general_forum_topic_unhidden",
-		"paid_message_price_changed", "paid_messages_waived", "direct_message_price_changed",
-		"rich_message", "widget", "ton_wallet_transfer", "unique_gift", "gift_upgrade_sent",
+	if message.Attrs != nil {
+		for key := range message.Attrs {
+			if _, ok := botServiceMarkers[key]; ok {
+				return true
+			}
+		}
+		return false
 	}
-	for _, marker := range markers {
+	for marker := range botServiceMarkers {
 		if _, ok := message.botField(marker); ok {
 			return true
 		}

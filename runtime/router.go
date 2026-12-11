@@ -167,18 +167,21 @@ func (x *Router) Dispatch(ctx context.Context, update Update) error {
 	routes := x.routes
 	middlewares := x.middlewares
 	x.mu.RUnlock()
-	for _, route := range routes {
+	for i := range routes {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !matches(route.filters, update) {
+		r := &routes[i]
+		if !matches(r.filters, update) {
 			continue
 		}
-		handler := route.handler
-		for index := len(middlewares) - 1; index >= 0; index-- {
-			handler = middlewares[index](handler)
-			if handler == nil {
-				return ErrRouter
+		handler := r.handler
+		if len(middlewares) > 0 {
+			for index := len(middlewares) - 1; index >= 0; index-- {
+				handler = middlewares[index](handler)
+				if handler == nil {
+					return ErrRouter
+				}
 			}
 		}
 		if err := handler(ctx, update); err != nil {

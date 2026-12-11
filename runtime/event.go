@@ -214,75 +214,254 @@ func DecodeBotUpdate(data []byte) (Update, error) {
 }
 
 func decodeValidBotUpdate(data []byte) (Update, error) {
-	identifier, ok := objectField(data, "update_id")
-	if !ok {
-		return Update{}, ErrUpdate
-	}
-	id, ok := integer(identifier)
-	if !ok || id < 0 {
+	var (
+		hasID             bool
+		id                int64
+		msgData           []byte
+		editedMsgData     []byte
+		channelPostData   []byte
+		editedChannelData []byte
+		callbackData      []byte
+		inlineData        []byte
+		chosenInlineData  []byte
+		chatMemberData    []byte
+		myChatMemberData  []byte
+		reactionData      []byte
+	)
+	visitObjectFields(data, func(key, value []byte) {
+		switch string(key) {
+		case "update_id":
+			if !hasID {
+				if v, ok := integer(value); ok && v >= 0 {
+					id = v
+					hasID = true
+				}
+			}
+		case "message":
+			if msgData == nil {
+				msgData = value
+			}
+		case "edited_message":
+			if editedMsgData == nil {
+				editedMsgData = value
+			}
+		case "channel_post":
+			if channelPostData == nil {
+				channelPostData = value
+			}
+		case "edited_channel_post":
+			if editedChannelData == nil {
+				editedChannelData = value
+			}
+		case "callback_query":
+			if callbackData == nil {
+				callbackData = value
+			}
+		case "inline_query":
+			if inlineData == nil {
+				inlineData = value
+			}
+		case "chosen_inline_result":
+			if chosenInlineData == nil {
+				chosenInlineData = value
+			}
+		case "chat_member":
+			if chatMemberData == nil {
+				chatMemberData = value
+			}
+		case "my_chat_member":
+			if myChatMemberData == nil {
+				myChatMemberData = value
+			}
+		case "message_reaction":
+			if reactionData == nil {
+				reactionData = value
+			}
+		}
+	})
+	if !hasID {
 		return Update{}, ErrUpdate
 	}
 	result := Update{ID: id, Transport: TransportBotAPI, Raw: data}
-	result.Message = decodeMessageField(data, "message")
-	result.EditedMessage = decodeMessageField(data, "edited_message")
-	result.ChannelPost = decodeMessageField(data, "channel_post")
-	result.EditedChannelPost = decodeMessageField(data, "edited_channel_post")
-	if value, ok := objectField(data, "callback_query"); ok {
-		result.CallbackQuery = decodeCallbackQuery(value)
+	if msgData != nil {
+		result.Message = decodeMessage(msgData)
 	}
-	if value, ok := objectField(data, "inline_query"); ok {
-		result.InlineQuery = decodeInlineQuery(value)
+	if editedMsgData != nil {
+		result.EditedMessage = decodeMessage(editedMsgData)
 	}
-	if value, ok := objectField(data, "chosen_inline_result"); ok {
-		result.ChosenInlineResult = decodeChosenInlineResult(value)
+	if channelPostData != nil {
+		result.ChannelPost = decodeMessage(channelPostData)
 	}
-	if value, ok := objectField(data, "chat_member"); ok {
-		result.ChatMember = decodeChatMemberUpdate(value)
+	if editedChannelData != nil {
+		result.EditedChannelPost = decodeMessage(editedChannelData)
 	}
-	if value, ok := objectField(data, "my_chat_member"); ok {
-		result.MyChatMember = decodeChatMemberUpdate(value)
+	if callbackData != nil {
+		result.CallbackQuery = decodeCallbackQuery(callbackData)
 	}
-	if value, ok := objectField(data, "message_reaction"); ok {
-		result.Reactions = decodeBotMessageReaction(value)
+	if inlineData != nil {
+		result.InlineQuery = decodeInlineQuery(inlineData)
+	}
+	if chosenInlineData != nil {
+		result.ChosenInlineResult = decodeChosenInlineResult(chosenInlineData)
+	}
+	if chatMemberData != nil {
+		result.ChatMember = decodeChatMemberUpdate(chatMemberData)
+	}
+	if myChatMemberData != nil {
+		result.MyChatMember = decodeChatMemberUpdate(myChatMemberData)
+	}
+	if reactionData != nil {
+		result.Reactions = decodeBotMessageReaction(reactionData)
 	}
 	return result, nil
 }
 
-func decodeMessageField(data []byte, name string) *Message {
-	value, ok := objectField(data, name)
-	if !ok {
-		return nil
-	}
-	return decodeMessage(value)
-}
-
 func decodeMessage(data []byte) *Message {
-	identifier, ok := objectField(data, "message_id")
-	if !ok {
+	var (
+		hasID, hasText, hasService, hasMedia bool
+		id, date                             int64
+		chatVal, fromVal, textVal            []byte
+		captionVal, entitiesVal, capEntVal   []byte
+		replyVal, quoteVal, forwardVal       []byte
+		groupVal, spoilerVal, docVal         []byte
+	)
+	visitObjectFields(data, func(key, value []byte) {
+		k := string(key)
+		switch k {
+		case "message_id":
+			if !hasID {
+				if v, ok := integer(value); ok && v > 0 {
+					id = v
+					hasID = true
+				}
+			}
+		case "chat":
+			if chatVal == nil {
+				chatVal = value
+			}
+		case "date":
+			if date == 0 {
+				date, _ = integer(value)
+			}
+		case "from":
+			if fromVal == nil {
+				fromVal = value
+			}
+		case "text":
+			if !hasText {
+				hasText = true
+				textVal = value
+			}
+		case "caption":
+			if captionVal == nil {
+				captionVal = value
+			}
+		case "entities":
+			if entitiesVal == nil {
+				entitiesVal = value
+			}
+		case "caption_entities":
+			if capEntVal == nil {
+				capEntVal = value
+			}
+		case "reply_to_message":
+			if replyVal == nil {
+				replyVal = value
+			}
+		case "quote":
+			if quoteVal == nil {
+				quoteVal = value
+			}
+		case "forward_origin":
+			if forwardVal == nil {
+				forwardVal = value
+			}
+		case "media_group_id":
+			if groupVal == nil {
+				groupVal = value
+			}
+		case "has_media_spoiler":
+			if spoilerVal == nil {
+				spoilerVal = value
+			}
+		case "document":
+			if docVal == nil {
+				docVal = value
+			}
+			hasMedia = true
+		default:
+			if !hasService {
+				if _, ok := botServiceMarkers[k]; ok {
+					hasService = true
+				}
+			}
+			if !hasMedia {
+				if _, ok := botMediaMarkers[k]; ok {
+					hasMedia = true
+				}
+			}
+		}
+	})
+	if !hasID || chatVal == nil {
 		return nil
 	}
-	id, ok := integer(identifier)
-	if !ok || id <= 0 {
-		return nil
-	}
-	chatValue, ok := objectField(data, "chat")
-	if !ok {
-		return nil
-	}
-	chat := decodeChat(chatValue)
+	chat := decodeChat(chatVal)
 	if chat.ID == 0 {
 		return nil
 	}
-	result := &Message{ID: id, Chat: chat, Raw: data}
+	result := &Message{ID: id, Date: date, Chat: chat, Raw: data}
 	var attrs map[string]any
 	if err := json.Unmarshal(data, &attrs); err == nil {
 		result.Attrs = attrs
 	}
-	applyBotMedia(result, data)
+	if fromVal != nil {
+		value := decodeUser(fromVal)
+		if value.ID != 0 {
+			result.From = &value
+		}
+	}
+	if len(textVal) >= 2 && textVal[0] == '"' && textVal[len(textVal)-1] == '"' {
+		result.Text = Bytes(textVal[1 : len(textVal)-1])
+	}
+	if len(captionVal) >= 2 && captionVal[0] == '"' && captionVal[len(captionVal)-1] == '"' {
+		result.Caption = Bytes(captionVal[1 : len(captionVal)-1])
+	}
+	if entitiesVal != nil {
+		result.Entities = decodeBotEntitiesValue(entitiesVal)
+	}
+	if capEntVal != nil {
+		result.CaptionEntities = decodeBotEntitiesValue(capEntVal)
+	}
+	if replyVal != nil {
+		result.Reply = decodeBotReplyValue(replyVal, quoteVal)
+	}
+	if forwardVal != nil {
+		result.Forward = decodeBotForwardValue(forwardVal)
+	}
+	if len(groupVal) > 1 && groupVal[0] == '"' {
+		result.GroupedID, _ = integer(groupVal[1 : len(groupVal)-1])
+	}
+	if spoilerVal != nil {
+		result.HasSpoiler = bytes.Equal(spoilerVal, []byte("true"))
+	}
+	if hasService {
+		result.Kind = KindService
+	} else if hasMedia && decodeBotMedia(result, data) {
+		if result.Kind == KindPhoto && result.Media != nil && result.Media.Photo != nil && result.HasSpoiler {
+			result.Media.Photo.HasSpoiler = true
+		}
+		if result.Media != nil && result.Media.Document != nil && result.HasSpoiler {
+			result.Media.Document.HasSpoiler = true
+		}
+	} else if hasText {
+		result.Kind = KindText
+	} else {
+		result.Kind = KindUnknown
+	}
 	if result.Media != nil && result.Media.Document != nil && result.Media.Document.FileID != nil {
 		result.File = decodeFile(result.Media.Raw)
-	} else if document, ok := objectField(data, "document"); ok {
-		result.File = decodeFile(document)
+	} else if docVal != nil {
+		result.File = decodeFile(docVal)
 	}
 	return result
 }
@@ -365,43 +544,140 @@ func decodeChatMemberUpdate(data []byte) *ChatMemberUpdate {
 }
 
 func decodeUser(data []byte) User {
-	identifier, ok := objectField(data, "id")
-	if !ok {
+	result := User{Raw: data}
+	visitObjectFields(data, func(key, value []byte) {
+		switch string(key) {
+		case "id":
+			if result.ID == 0 {
+				result.ID, _ = integer(value)
+			}
+		case "username":
+			if result.Username == nil {
+				result.Username = unquoteRaw(value)
+			}
+		case "first_name":
+			if result.FirstName == nil {
+				result.FirstName = unquoteRaw(value)
+			}
+		case "last_name":
+			if result.LastName == nil {
+				result.LastName = unquoteRaw(value)
+			}
+		case "is_bot":
+			result.IsBot = bytes.Equal(value, []byte("true"))
+		}
+	})
+	if result.ID == 0 {
 		return User{}
-	}
-	id, ok := integer(identifier)
-	if !ok || id == 0 {
-		return User{}
-	}
-	result := User{ID: id, Raw: data, Username: stringField(data, "username"), FirstName: stringField(data, "first_name"), LastName: stringField(data, "last_name")}
-	if bot, ok := objectField(data, "is_bot"); ok {
-		result.IsBot = bytes.Equal(bot, []byte("true"))
 	}
 	return result
 }
 
 func decodeChat(data []byte) Chat {
-	identifier, ok := objectField(data, "id")
-	if !ok {
+	result := Chat{Raw: data}
+	visitObjectFields(data, func(key, value []byte) {
+		switch string(key) {
+		case "id":
+			if result.ID == 0 {
+				result.ID, _ = integer(value)
+			}
+		case "type":
+			if result.Type == nil {
+				result.Type = unquoteRaw(value)
+			}
+		case "title":
+			if result.Title == nil {
+				result.Title = unquoteRaw(value)
+			}
+		case "username":
+			if result.Username == nil {
+				result.Username = unquoteRaw(value)
+			}
+		}
+	})
+	if result.ID == 0 {
 		return Chat{}
 	}
-	id, ok := integer(identifier)
-	if !ok || id == 0 {
-		return Chat{}
-	}
-	return Chat{ID: id, Type: stringField(data, "type"), Title: stringField(data, "title"), Username: stringField(data, "username"), Raw: data}
+	return result
 }
 
 func decodeFile(data []byte) *File {
-	identifier := stringField(data, "file_id")
-	if len(identifier) == 0 {
+	result := &File{Raw: data}
+	visitObjectFields(data, func(key, value []byte) {
+		switch string(key) {
+		case "file_id":
+			if result.ID == nil {
+				result.ID = unquoteRaw(value)
+			}
+		case "file_unique_id":
+			if result.UniqueID == nil {
+				result.UniqueID = unquoteRaw(value)
+			}
+		case "file_name":
+			if result.Name == nil {
+				result.Name = unquoteRaw(value)
+			}
+		case "mime_type":
+			if result.MIMEType == nil {
+				result.MIMEType = unquoteRaw(value)
+			}
+		case "file_size":
+			if result.Size == 0 {
+				result.Size, _ = integer(value)
+			}
+		}
+	})
+	if len(result.ID) == 0 {
 		return nil
 	}
-	result := &File{ID: identifier, UniqueID: stringField(data, "file_unique_id"), Name: stringField(data, "file_name"), MIMEType: stringField(data, "mime_type"), Raw: data}
-	if size, ok := objectField(data, "file_size"); ok {
-		result.Size, _ = integer(size)
-	}
 	return result
+}
+
+func unquoteRaw(value []byte) Bytes {
+	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
+		return nil
+	}
+	return Bytes(value[1 : len(value)-1])
+}
+
+func visitObjectFields(data []byte, fn func(key, value []byte)) {
+	index := skipSpace(data, 0)
+	if index >= len(data) || data[index] != '{' {
+		return
+	}
+	index++
+	for {
+		index = skipSpace(data, index)
+		if index >= len(data) || data[index] == '}' {
+			return
+		}
+		keyStart := index
+		keyEnd, ok := scanString(data, index)
+		if !ok {
+			return
+		}
+		index = skipSpace(data, keyEnd)
+		if index >= len(data) || data[index] != ':' {
+			return
+		}
+		index = skipSpace(data, index+1)
+		valueStart := index
+		valueEnd, ok := scanValue(data, index)
+		if !ok {
+			return
+		}
+		if keyEnd-keyStart >= 2 {
+			fn(data[keyStart+1:keyEnd-1], data[valueStart:valueEnd])
+		}
+		index = skipSpace(data, valueEnd)
+		if index >= len(data) || data[index] == '}' {
+			return
+		}
+		if data[index] != ',' {
+			return
+		}
+		index++
+	}
 }
 
 func copyMessage(value *Message) *Message {
@@ -719,7 +995,7 @@ func integer(data []byte) (int64, bool) {
 }
 
 func stringTokenEqual(token []byte, wanted string) bool {
-	return len(token) == len(wanted)+2 && token[0] == '"' && token[len(token)-1] == '"' && bytes.Equal(token[1:len(token)-1], []byte(wanted))
+	return len(token) == len(wanted)+2 && token[0] == '"' && token[len(token)-1] == '"' && string(token[1:len(token)-1]) == wanted
 }
 
 func skipSpace(data []byte, index int) int {

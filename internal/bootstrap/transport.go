@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -61,7 +62,11 @@ func Dial(ctx context.Context, address string, transport Transport) (*Connection
 	if err != nil {
 		return nil, err
 	}
-	result := &Connection{connection: connection, transport: transport}
+	result := &Connection{
+		connection: connection,
+		transport:  transport,
+		source:     bufio.NewReaderSize(connection, 32*1024),
+	}
 	if err := result.writeOpening(); err != nil {
 		_ = connection.Close()
 		return nil, err
@@ -169,25 +174,39 @@ func (x *Connection) writeOpening() error {
 	}
 }
 
+func writeFrame(conn net.Conn, header, payload []byte) error {
+	total := len(header) + len(payload)
+	if total <= 1024 {
+		var stack [1024]byte
+		n := copy(stack[:], header)
+		n += copy(stack[n:], payload)
+		err := writeAll(conn, stack[:n])
+		clear(stack[:n])
+		return err
+	}
+	buffers := net.Buffers{header, payload}
+	_, err := buffers.WriteTo(conn)
+	return err
+}
+
 func (x *Connection) writeAbridged(packet []byte) (int, error) {
 	words := len(packet) >> 2
 	if words >= 1<<24 {
 		return 0, ErrTransport
 	}
+	var hdr [4]byte
 	var hdrLen int
 	if words < 0x7f {
 		hdrLen = 1
-		if err := writeAll(x.connection, []byte{byte(words)}); err != nil {
-			return hdrLen, err
-		}
+		hdr[0] = byte(words)
 	} else {
 		hdrLen = 4
-		header := []byte{0x7f, byte(words), byte(words >> 8), byte(words >> 16)}
-		if err := writeAll(x.connection, header); err != nil {
-			return hdrLen, err
-		}
+		hdr[0] = 0x7f
+		hdr[1] = byte(words)
+		hdr[2] = byte(words >> 8)
+		hdr[3] = byte(words >> 16)
 	}
-	err := writeAll(x.connection, packet)
+	err := writeFrame(x.connection, hdr[:hdrLen], packet)
 	return hdrLen + len(packet), err
 }
 
@@ -219,10 +238,7 @@ func (x *Connection) writeIntermediate(packet []byte, padded bool) (int, error) 
 	}
 	var header [4]byte
 	binary.LittleEndian.PutUint32(header[:], uint32(len(body)))
-	if err := writeAll(x.connection, header[:]); err != nil {
-		return 4, err
-	}
-	err = writeAll(x.connection, body)
+	err = writeFrame(x.connection, header[:], body)
 	return 4 + len(body), err
 }
 
