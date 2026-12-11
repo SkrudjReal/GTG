@@ -1,5 +1,7 @@
 # Official GitHub .gitignore templates:
 # - https://raw.githubusercontent.com/github/gitignore/main/Go.gitignore
+# - https://raw.githubusercontent.com/github/gitignore/main/Rust.gitignore
+# - https://raw.githubusercontent.com/github/gitignore/main/Python.gitignore
 # - https://raw.githubusercontent.com/github/gitignore/main/Global/Windows.gitignore
 # - https://raw.githubusercontent.com/github/gitignore/main/Global/Linux.gitignore
 # - https://raw.githubusercontent.com/github/gitignore/main/Global/macOS.gitignore
@@ -34,9 +36,20 @@ dist/
 bla.config.json
 benchmarks/bin/
 benchmarks/rs/target/
+benchmarks/rs/debug/
+benchmarks/rs/**/*.rs.bk
+benchmarks/rs/**/*.pdb
+benchmarks/rs/**/mutants.out*/
+benchmarks/rs/**/rustc-ice-*.txt
 benchmarks/rs/Cargo.lock
 benchmarks/py/.venv/
 benchmarks/py/__pycache__/
+benchmarks/py/**/*.py[codz]
+benchmarks/py/**/.pytest_cache/
+benchmarks/py/**/.mypy_cache/
+benchmarks/py/**/.ruff_cache/
+benchmarks/py/build/
+benchmarks/py/wheels/
 benchmarks/results.json
 
 # === Secrets, credentials, private env & keys ===
@@ -64,6 +77,9 @@ sessions/
 schema-cache/
 handoff/
 private/
+exports/
+conversations/
+private-media/
 logs/
 *.log
 !evidence/*.log
