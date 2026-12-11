@@ -275,29 +275,33 @@ func (x *Client) Download(ctx context.Context, filePath string) ([]byte, error) 
 	return body, nil
 }
 
+type bytesBody struct {
+	bytes.Reader
+}
+
+func (*bytesBody) Close() error { return nil }
+
 func (x *Client) newPostRequest(ctx context.Context, method string, body []byte, contentType string) *http.Request {
-	u := x.baseURL
-	u.Path = x.methodPathPrefix + method
-	req := &http.Request{
-		Method:     http.MethodPost,
-		URL:        &u,
-		Proto:      "HTTP/1.1",
-		ProtoMajor: 1,
-		ProtoMinor: 1,
-		Header:     http.Header{"Content-Type": {contentType}},
-		Host:       u.Host,
-	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "", nil)
+	*req.URL = x.baseURL
+	req.URL.Path = x.methodPathPrefix + method
+	req.Host = x.baseURL.Host
+	req.Header["Content-Type"] = []string{contentType}
 	if len(body) == 0 {
 		req.Body = http.NoBody
 		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
 	} else {
-		req.Body = io.NopCloser(bytes.NewReader(body))
+		br := new(bytesBody)
+		br.Reset(body)
+		req.Body = br
 		req.ContentLength = int64(len(body))
 		req.GetBody = func() (io.ReadCloser, error) {
-			return io.NopCloser(bytes.NewReader(body)), nil
+			r := new(bytesBody)
+			r.Reset(body)
+			return r, nil
 		}
 	}
-	return req.WithContext(ctx)
+	return req
 }
 
 func (x *Client) methodURL(method string) string {
@@ -516,6 +520,9 @@ func encodeFlatParams(params Params, limit int64) ([]byte, bool, error) {
 		}
 	} else if len(keys) > 2 {
 		slices.Sort(keys)
+	}
+	if out, ok, err := encodeSmallFlatParams(params, keys, limit); ok {
+		return out, true, err
 	}
 	buf := apiBuffers.Get().(*bytes.Buffer)
 	defer putAPIBuffer(buf)
@@ -913,7 +920,24 @@ func (x Result) Int64() (int64, error) {
 }
 
 func (x Result) Decode(value any) error {
-	if value == nil || json.Unmarshal(x.Raw, value) != nil {
+	if value == nil {
+		return ErrResponse
+	}
+	switch dst := value.(type) {
+	case *Message:
+		if dst != nil && fastDecodeMessage(x.Raw, dst) {
+			return nil
+		}
+	case *User:
+		if dst != nil && fastDecodeUser(x.Raw, dst) {
+			return nil
+		}
+	case *Chat:
+		if dst != nil && fastDecodeChat(x.Raw, dst) {
+			return nil
+		}
+	}
+	if json.Unmarshal(x.Raw, value) != nil {
 		return ErrResponse
 	}
 	return nil
