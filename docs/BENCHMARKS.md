@@ -1,67 +1,58 @@
-# GTG Cross-Language Benchmark Report
+# GTG cross-language benchmarks
 
-Reproducible benchmark suite lives in [`benchmarks/`](../benchmarks/README.md). Every contestant runs sequentially on the same machine with zero network jitter and no concurrent CPU contention.
+## Windows x86-64, December 11, 2026
 
-## Environment
+AMD Ryzen 5 5500H, 30.9 GiB RAM. GTG ran with Go 1.27.4. The Rust drivers used rustc 1.98.1 in release mode, teloxide 0.17 and grammers 0.12. The tables give medians of five fresh-process runs per workload. The drivers ran sequentially in rotating order on one machine. Bot API used a shared HTTP/1.1 loopback server. These are local library workloads. Network and Telegram server latency are outside the measurement.
 
-- **CPU / RAM**: AMD Ryzen 5 5500H · 30.9 GiB RAM · Windows x86-64
-- **GTG**: `arch-v2-unified`, Go 1.27.4 (`GOARCH=amd64`, zero-codegen `tlpack` + `amd64` asm `core`)
-- **Rust**: `rustc 1.98.1 --release` (`x86_64-pc-windows-msvc`), `teloxide 0.17.0`, `grammers-crypto 0.12.0`, `grammers-tl-types 0.12.0`
-- **Python**: CPython 3.12.10 x64, `aiogram 3.34.0` (`aiohttp 3.14.5`, `pydantic 2.14.4`), `kurigram 2.2.28` + C extension `tgcrypto 1.2.5`
+### Bot API
 
----
+| Metric | GTG at `d557711` | Patched GTG | teloxide |
+| --- | ---: | ---: | ---: |
+| Process launch through getMe and exit, ms | 21.32 | 18.05 | 31.63 |
+| Sequential send, raw result, req/s | 6,151 | 6,476 | — |
+| 32 workers, raw result, req/s | 26,498 | 26,345 | — |
+| Dispatch and send, raw result, msg/s | 5,704 | 5,488 | — |
+| Sequential send, typed result, req/s | 5,319 | 5,794 | 5,780 |
+| 32 workers, typed result, req/s | 26,171 | 26,670 | 29,528 |
+| 32 workers, typed result, p99 latency in ms | 8.35 | 5.37 | 8.07 |
+| Dispatch and send, typed result, msg/s | 5,761 | 5,513 | 4,989 |
 
-## Track A — Bot API (HTTP/JSON, shared loopback server)
+Sequential runs send 500 requests after warmup. Concurrent runs send 2,000 requests. Dispatch handles 1,000 updates. The raw Go workload retains the JSON result. The typed Go workload also decodes each successful send into a generated Message. The baseline uses the same typed workload against the original library. Teloxide returns typed messages. Both dispatchers use their respective frameworks.
 
-All three clients hit the same local HTTP/1.1 Keep-Alive mock Bot API server (`benchmarks/go/mockserver`) with identical JSON responses.
+### MTProto and TL
 
-| Metric | **GTG** (Go, optimized) | **teloxide 0.17** (Rust) | **aiogram 3.34** (Python) | GTG vs teloxide | GTG vs aiogram |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **Cold start + `getMe`** *(median of 5 spawns)* | **18.9 ms** | 33.0 ms | 4,361.4 ms *(4.36 s)* | **1.75× faster** | **231× faster** |
-| **Sequential `sendMessage`** *(500 req)* | **6,820 req/s** | 5,971 req/s | 2,106 req/s | **1.14× faster** | **3.24× faster** |
-| **Concurrent `sendMessage` (32 workers, 2,000 req)** | **35,253 req/s** *(p99 3.69 ms)* | 29,043 req/s *(p99 6.68 ms)* | 2,334 req/s *(p99 29.41 ms)* | **1.21× faster** | **15.1× faster** |
-| **End-to-end `getUpdates → Router → sendMessage`** *(1,000 msg)* | **6,080 msg/s** *(164.5 ms)* | 5,234 msg/s *(191.0 ms)* | 1,279 msg/s *(781.8 ms)* | **1.16× faster** | **4.75× faster** |
-| **Peak RSS** | 16.8 MiB | **13.5 MiB** | 174.9 MiB | +3.4 MiB | **10.4× less RAM** |
+| Metric | GTG at `d557711`, fresh / reuse | Patched GTG, fresh / reuse | grammers, fresh |
+| --- | ---: | ---: | ---: |
+| Crypto 64 B, ops/s | 1,172,340 / 1,147,796 | 1,167,706 / 1,157,863 | 743,503 |
+| Crypto 4 KiB, MiB/s | 319.5 / 320.0 | 351.9 / 353.3 | 113.7 |
+| Crypto 512 KiB, MiB/s | 333.5 / 336.8 | 368.4 / 366.9 | 113.0 |
+| TL messages.sendMessage, ops/s | 1,108,311 / 5,234,944 | 1,327,010 / 5,447,988 | 2,326,458 |
+| TL upload.saveBigFilePart, 512 KiB, MiB/s | 4,559 / 41,803 | 4,564 / 42,110 | 16,586 |
+| Full pipeline, ops/s | 552,337 / 875,044 | 594,285 / 897,384 | 491,641 |
+| First schema load, ms | 6.60 / 7.04 | 7.07 / 7.60 | — |
+| Peak working set, MiB | 25.05 / 14.89 | 25.79 / 15.29 | — |
 
----
+Both Go TL modes borrow string and byte fields from the wire input. Fresh mode allocates the encoded wire and decoded objects. Reuse mode supplies an output slice and resets a decode arena inside the timed loop. After warmup, the median allocations per operation were 0 for sendMessage and 0 for the file part. Rust materializes owned values. Throughput counts payload bytes once per encode/decode pair.
 
-## Track B — MTProto 2.0 + TL
+Go seals and opens the same packet in place with randomized padding. The Rust driver seals an outgoing packet and opens a prebuilt incoming packet in a separate buffer. Both include key derivation and authentication. The crypto routine is identical between Go fresh and reuse modes. Their crypto columns show run-to-run variation.
 
-Measures real MTProto 2.0 encryption + decryption (SHA-256 `msg_key` + KDF + AES-256-IGE round-trip) and binary TL serialization/deserialization (`messages.sendMessage`, `upload.saveBigFilePart`).
+The Rust driver sampled **10.39 MiB** of resident memory at the end of the run. The Go column records the process peak. The Go schema timing includes first-use initialization of its embedded registry. Rust uses generated types.
 
-GTG is shown in **both** modes transparently:
-- **`mtproto` (fresh allocs)**: calls `tlpack.Encode` + `tlpack.DecodeWith` allocating a fresh buffer/object each iteration (comparable to Rust `to_bytes()`).
-- **`mtproto-reuse` (`EncodeTo` + `DecodeWithArena`)**: uses GTG's public buffer/arena reuse API (`0 allocs/op` on TL encode+decode, matching how `client/` reuses buffers).
+## WSL allocation checks
 
-| Metric | **GTG (`mtproto` / `mtproto-reuse`)** | **grammers 0.12** (Rust) | **kurigram 2.2.28 + tgcrypto** (Python+C) | GTG vs grammers | GTG vs kurigram |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| **MTProto 2.0 Crypto 64 B** *(enc+dec)* | **1,168,347 ops/s** *(0.86 µs)* | 749,016 ops/s *(1.34 µs)* | 110,940 ops/s *(9.01 µs)* | **1.56× faster** | **10.5× faster** |
-| **MTProto 2.0 Crypto 4 KiB** *(enc+dec)* | **82,995 ops/s — 324.2 MB/s** *(12.0 µs)* | 30,624 ops/s — 119.6 MB/s *(32.7 µs)* | 14,468 ops/s — 56.5 MB/s *(69.1 µs)* | **2.71× faster** | **5.74× faster** |
-| **MTProto 2.0 Crypto 512 KiB** *(file chunk)* | **680.6 ops/s — 340.3 MB/s** *(1.47 ms)* | 242.6 ops/s — 121.3 MB/s *(4.12 ms)* | 126.6 ops/s — 63.3 MB/s *(7.90 ms)* | **2.81× faster** | **5.38× faster** |
-| **TL `messages.sendMessage`** *(enc+dec)* | `mtproto`: 1,302,300 ops/s *(0.77 µs)* · **`reuse`: 4,746,310 ops/s** *(0.21 µs, 0 allocs)* | 2,461,817 ops/s *(0.41 µs)* | 115,860 ops/s *(8.63 µs)* | **1.93× faster** (`reuse`) | **41.0× faster** (`reuse`) |
-| **TL `upload.saveBigFilePart` 512 KiB** *(enc+dec)* | `mtproto`: 4.78 GB/s · **`reuse`: 45.15 GB/s** *(90,309 ops/s, 0 allocs)* | 17.48 GB/s *(34,953 ops/s)* | 5.68 GB/s *(11,368 ops/s)* | **2.58× faster** (`reuse`) | **7.94× faster** (`reuse`) |
-| **Full MTProto 2.0 wire pipeline** *(TL enc → enc+dec → TL dec)* | `mtproto`: **590,098 ops/s** *(1.69 µs)* · **`reuse`: 905,444 ops/s** *(1.10 µs)* | 520,001 ops/s *(1.92 µs)* | 40,352 ops/s *(24.78 µs)* | **1.74× faster** (`reuse`) · **1.13×** (`fresh`) | **22.4× faster** (`reuse`) |
-| **Peak RSS** | `mtproto`: 25.1 MiB · **`reuse`: 14.95 MiB** *(Layer 236 compile: 6.3 ms)* | **10.37 MiB** | 83.23 MiB | +4.6 MiB | **5.57× less RAM** |
+The following are medians of three Linux/amd64 Go benchmark runs per revision on the same host. The TCP test writes 64-byte intermediate frames to a draining loopback peer. MTProto Open receives caller-provided output space. The fresh TL case encodes and decodes one messages.sendMessage request.
 
----
+| Workload | Before, ns/op | After, ns/op | Before, B/op and allocs/op | After, B/op and allocs/op |
+| --- | ---: | ---: | ---: | ---: |
+| MTProto Open, 512 KiB | 709,990 | 553,001 | 32 / 1 | 0 / 0 |
+| Decode one Bot API update | 4,899 | 2,631 | 1,761 / 35 | 1,632 / 30 |
+| Write one TCP frame | 11,098 | 7,558 | 1,028 / 2 | 0 / 0 |
+| TL send, fresh | 950 | 870 | 1,776 / 3 | 1,664 / 5 |
 
-### Reproducing TL buffer lifetimes
+Shallow TL object copies now share field values and their presence mask. Decoding a new constructor into one handle can release its old backing storage. This adds allocations in the fresh case. Packing doubles and integers into the same scalar slot reduces the size of Value from 56 to 48 bytes on amd64.
 
-From the repository root, run the Go driver in separate processes to measure peak RSS for each mode:
+### Earlier Python measurements
 
-```powershell
-.\benchmarks\bin\gtgbench.exe --mode mtproto
-.\benchmarks\bin\gtgbench.exe --mode mtproto-reuse
-```
+The report at `d557711` recorded aiogram 3.34 at 2,106 sequential requests/s, 2,334 concurrent requests/s and 1,279 dispatched messages/s. Kurigram 2.2.28 with tgcrypto 1.2.5 recorded 63.3 MiB/s for 512 KiB crypto and 40,352 full-pipeline operations/s. Those Python figures are historical.
 
-- `mtproto` measures allocating `Encode`/`DecodeWith` round-trips (closest to Rust `to_bytes()`).
-- `mtproto-reuse` uses `tlpack.EncodeTo` with reusable output storage and `tlpack.DecodeWithArena` with arena reset inside the timed loop (`tl_send_allocs_per_op = 0`, `tl_512kib_allocs_per_op = 0` after warmup).
-- Decoded strings and byte fields borrow the wire input in both Go modes. Each mode also measures the full pipeline; Go opens the packet it just sealed with random `[12, 64]`-byte padding, while the Rust driver opens a prebuilt server packet in a separate buffer.
-
----
-
-## Engineering Takeaways
-
-1. **Bot API**: Precomputed request URL templates, pooled bounded body reads, zero-reflection fast-path `{"ok":true,"result":...}` envelope parsing, single-pass JSON update/message scanning, and zero-copy router dispatch push **GTG decisively past Rust `teloxide 0.17` on every speed metric** (cold start 1.75×, sequential +14%, 32-worker throughput +21% with 1.8× lower p99, end-to-end dispatch +16%) and ahead of Python `aiogram 3.34` by **15.1×** under concurrency and **10.4×** on peak RSS.
-2. **MTProto 2.0 Cryptography**: Multi-block `amd64` SHA-NI (`sha256BlocksNI`), encrypt-only AES-256 key expansion (`expand256EncAESNI`, skipping `AESIMC` on seal), direct KDF writes, and 8 KiB L1D-tiled folded AES-NI + SHA-NI decryption drive **1.17M ops/s (0.86 µs)** on 64 B packets and **340 MB/s** on 512 KiB chunks — **1.56× to 2.81× faster than Rust `grammers-crypto` across all sizes**.
-3. **Zero-Codegen `tlpack` vs Static Rust Codegen**: Flat open-addressed constructor lookup, contiguous plan/op/field slabs, compact 56-byte `Value` with zero-alloc `VString`, dirty-bit zero-flags fast paths in encode/decode/reset, and lazy `schema.BuiltinRegistry()` initialization make **dynamic zero-codegen `tlpack` nearly 2× faster than Rust's statically generated `grammers-tl-types` (`4.75M` vs `2.46M ops/s`, `45.2` vs `17.5 GB/s`, `0 allocs/op`)** and **1.74× faster on the full MTProto 2.0 wire pipeline (`905k` vs `520k ops/s`)** — even GTG's fresh-allocating path (`590k ops/s`) beats `grammers` (`520k ops/s`) while compiling the embedded Layer 236 `.tl` schema at runtime in **6.3 ms** with **14.95 MiB** peak RSS.
+The Go, Rust and Python driver commands are in the [benchmark instructions](../benchmarks/README.md).

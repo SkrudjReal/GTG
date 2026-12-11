@@ -38,7 +38,7 @@ func resetServer(baseURL string) {
 	}
 }
 
-func runBotAPI(baseURL string, cold bool) map[string]any {
+func runBotAPI(baseURL string, mode string) map[string]any {
 	tr := &http.Transport{
 		MaxIdleConns:        128,
 		MaxIdleConnsPerHost: 128,
@@ -51,7 +51,7 @@ func runBotAPI(baseURL string, cold bool) map[string]any {
 	}
 	ctx := context.Background()
 
-	if cold {
+	if mode == "cold" {
 		t0 := time.Now()
 		if _, err := bot.Call(ctx, "getMe", nil); err != nil {
 			panic(err)
@@ -62,10 +62,25 @@ func runBotAPI(baseURL string, cold bool) map[string]any {
 		}
 	}
 
+	send := func(ctx context.Context, params botapi.Params) error {
+		result, err := bot.Call(ctx, "sendMessage", params)
+		if err != nil || mode != "botapi-typed" {
+			return err
+		}
+		var message botapi.Message
+		if err := result.Decode(&message); err != nil {
+			return err
+		}
+		if message.MessageID <= 0 {
+			return fmt.Errorf("invalid sendMessage result")
+		}
+		return nil
+	}
+
 	// 1. Sequential sendMessage (50 warmup + 500 timed)
 	const seqN = 500
 	for i := 0; i < 50; i++ {
-		if _, err := bot.Call(ctx, "sendMessage", botapi.Params{"chat_id": int64(424242), "text": "warmup"}); err != nil {
+		if err := send(ctx, botapi.Params{"chat_id": int64(424242), "text": "warmup"}); err != nil {
 			panic(err)
 		}
 	}
@@ -73,7 +88,7 @@ func runBotAPI(baseURL string, cold bool) map[string]any {
 	tSeqStart := time.Now()
 	for i := 0; i < seqN; i++ {
 		t0 := time.Now()
-		if _, err := bot.Call(ctx, "sendMessage", botapi.Params{"chat_id": int64(424242), "text": "hello benchmark message"}); err != nil {
+		if err := send(ctx, botapi.Params{"chat_id": int64(424242), "text": "hello benchmark message"}); err != nil {
 			panic(err)
 		}
 		latSeq[i] = time.Since(t0)
@@ -98,7 +113,7 @@ func runBotAPI(baseURL string, cold bool) map[string]any {
 					return
 				}
 				t0 := time.Now()
-				if _, err := bot.Call(ctx, "sendMessage", botapi.Params{"chat_id": int64(424242), "text": "concurrent benchmark"}); err != nil {
+				if err := send(ctx, botapi.Params{"chat_id": int64(424242), "text": "concurrent benchmark"}); err != nil {
 					panic(err)
 				}
 				latConc[i] = time.Since(t0)
@@ -120,7 +135,7 @@ func runBotAPI(baseURL string, cold bool) map[string]any {
 		if msg == nil {
 			return nil
 		}
-		if _, err := bot.Call(ctx, "sendMessage", botapi.Params{"chat_id": msg.Chat.ID, "text": msg.Text.String()}); err != nil {
+		if err := send(ctx, botapi.Params{"chat_id": msg.Chat.ID, "text": msg.Text.String()}); err != nil {
 			return err
 		}
 		if handled.Add(1) >= 1000 {
@@ -148,6 +163,7 @@ func runBotAPI(baseURL string, cold bool) map[string]any {
 
 	return map[string]any{
 		"library":      fmt.Sprintf("GTG (%s %s/%s)", runtime.Version(), runtime.GOOS, runtime.GOARCH),
+		"mode":         mode,
 		"seq_n":        seqN,
 		"seq_rps":      float64(seqN) / seqElapsed.Seconds(),
 		"seq_p50_ms":   percentileMs(latSeq, 0.50),
@@ -378,16 +394,14 @@ func runMTProto(reuse bool) map[string]any {
 }
 
 func main() {
-	mode := flag.String("mode", "botapi", "botapi | mtproto | mtproto-reuse | cold")
+	mode := flag.String("mode", "botapi", "botapi | botapi-typed | mtproto | mtproto-reuse | cold")
 	baseURL := flag.String("url", "", "mock Bot API base URL")
 	flag.Parse()
 
 	var out map[string]any
 	switch *mode {
-	case "botapi":
-		out = runBotAPI(*baseURL, false)
-	case "cold":
-		out = runBotAPI(*baseURL, true)
+	case "botapi", "botapi-typed", "cold":
+		out = runBotAPI(*baseURL, *mode)
 	case "mtproto", "mtproto-reuse":
 		out = runMTProto(*mode == "mtproto-reuse")
 	default:

@@ -51,6 +51,7 @@ echo "MOCK SERVER: $URL"
 
 echo "=== TRACK A: BOT API (GTG) ==="
 "$BIN_DIR/gtgbench" -mode botapi -url "$URL"
+"$BIN_DIR/gtgbench" -mode botapi-typed -url "$URL"
 
 echo "=== TRACK A: BOT API (Rust teloxide) ==="
 "$RS_DIR/target/release/rsbench" --mode botapi --url "$URL"
@@ -62,6 +63,7 @@ kill "$MOCK_PID" 2>/dev/null || true
 
 echo "=== TRACK B: MTPROTO 2.0 + TL (GTG) ==="
 "$BIN_DIR/gtgbench" -mode mtproto
+"$BIN_DIR/gtgbench" -mode mtproto-reuse
 
 echo "=== TRACK B: MTPROTO 2.0 + TL (Rust grammers) ==="
 "$RS_DIR/target/release/rsbench" --mode mtproto

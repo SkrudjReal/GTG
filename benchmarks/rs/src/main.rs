@@ -12,7 +12,7 @@ use teloxide::prelude::*;
 use teloxide::types::ChatId;
 use url::Url;
 
-fn peak_rss_mib() -> f64 {
+fn current_rss_mib() -> f64 {
     let mut sys = System::new();
     let pid = Pid::from_u32(std::process::id());
     sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
@@ -44,7 +44,7 @@ async fn run_botapi(base_url: &str, cold: bool) -> serde_json::Value {
         bot.get_me().await.unwrap();
         return json!({
             "cold_getme_ms": t0.elapsed().as_secs_f64() * 1000.0,
-            "peak_rss_mib": peak_rss_mib(),
+            "current_rss_mib": current_rss_mib(),
         });
     }
 
@@ -140,7 +140,7 @@ async fn run_botapi(base_url: &str, cold: bool) -> serde_json::Value {
         "dispatch_n": handled,
         "dispatch_ms": disp_elapsed.as_secs_f64() * 1000.0,
         "dispatch_mps": handled as f64 / disp_elapsed.as_secs_f64(),
-        "peak_rss_mib": peak_rss_mib(),
+        "current_rss_mib": current_rss_mib(),
     })
 }
 
@@ -335,7 +335,7 @@ fn run_mtproto() -> serde_json::Value {
         "tl_512kib_mbps": (tl_part_n as f64 * 512.0 / 1024.0) / tl_part_elapsed.as_secs_f64(),
         "full_pipeline_ops": pipe_n as f64 / pipe_elapsed.as_secs_f64(),
         "full_pipeline_us": (pipe_elapsed.as_secs_f64() / pipe_n as f64) * 1e6,
-        "peak_rss_mib": peak_rss_mib(),
+        "current_rss_mib": current_rss_mib(),
     })
 }
 

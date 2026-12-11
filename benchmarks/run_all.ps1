@@ -99,6 +99,9 @@ try {
     $gtgBotRaw = (& $gtgExe -mode botapi -url $url) | Out-String
     if ($LASTEXITCODE -ne 0) { throw "GTG botapi failed" }
     Write-Host $gtgBotRaw
+    $gtgTypedRaw = (& $gtgExe -mode botapi-typed -url $url) | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "GTG typed Bot API failed" }
+    Write-Host $gtgTypedRaw
 
     Write-Host "`n=== TRACK A: BOT API (Rust teloxide) ==="
     $rsBotRaw = (& $rsExe --mode botapi --url $url) | Out-String
@@ -117,6 +120,9 @@ Write-Host "`n=== TRACK B: MTPROTO 2.0 + TL (GTG) ==="
 $gtgMtRaw = (& $gtgExe -mode mtproto) | Out-String
 if ($LASTEXITCODE -ne 0) { throw "GTG mtproto failed" }
 Write-Host $gtgMtRaw
+$gtgReuseRaw = (& $gtgExe -mode mtproto-reuse) | Out-String
+if ($LASTEXITCODE -ne 0) { throw "GTG mtproto-reuse failed" }
+Write-Host $gtgReuseRaw
 
 Write-Host "`n=== TRACK B: MTPROTO 2.0 + TL (Rust grammers) ==="
 $rsMtRaw = (& $rsExe --mode mtproto) | Out-String
@@ -132,11 +138,13 @@ $all = @{
     host = @{ cpu = $cpu; ram_gb = $ramGB }
     cold = @{ gtg = $coldGtg; teloxide = $coldRs; aiogram = $coldAio }
     botapi = @{
+        gtg_typed = ($gtgTypedRaw | ConvertFrom-Json)
         gtg      = ($gtgBotRaw | ConvertFrom-Json)
         teloxide = ($rsBotRaw  | ConvertFrom-Json)
         aiogram  = ($aioBotRaw | ConvertFrom-Json)
     }
     mtproto = @{
+        gtg_reuse = ($gtgReuseRaw | ConvertFrom-Json)
         gtg      = ($gtgMtRaw  | ConvertFrom-Json)
         grammers = ($rsMtRaw   | ConvertFrom-Json)
         kurigram = ($kuriMtRaw | ConvertFrom-Json)
