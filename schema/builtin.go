@@ -1,10 +1,14 @@
 package schema
 
 import (
+	"bytes"
+	"compress/flate"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"sync"
 
 	"github.com/i-execute/GTG/internal/tlparse"
@@ -12,16 +16,18 @@ import (
 	"github.com/i-execute/GTG/tlpack"
 )
 
-//go:embed builtin_api.tl
-var builtinAPITL string
+//go:generate go run pack_gen.go
 
-//go:embed builtin_mtproto.tl
-var builtinMTProtoTL string
-
-//go:embed builtin_wire.tl
-var builtinWireTL string
+//go:embed builtin_bundle.dat
+var builtinBundle []byte
 
 var (
+	builtinRawOnce   sync.Once
+	builtinAPITL     string
+	builtinMTProtoTL string
+	builtinWireTL    string
+	builtinRawErr    error
+
 	builtinParseOnce sync.Once
 	builtinDecls     []tl.Declaration
 	builtinLayer     int
@@ -40,7 +46,84 @@ var (
 	builtinSHA256  string
 )
 
+func xorBuiltinStream(data, nonce []byte) {
+	s0 := binary.LittleEndian.Uint64(nonce[0:8]) ^ 0x9e3779b97f4a7c15
+	s1 := binary.LittleEndian.Uint64(nonce[8:16]) ^ 0xbf58476d1ce4e5b9
+	i := 0
+	for i < len(data) {
+		s0 += 0x9e3779b97f4a7c15
+		z := s0 ^ s1
+		z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+		z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+		z ^= z >> 31
+		s1 = (s1 << 17) | (s1 >> 47)
+		s1 ^= z
+		for b := 0; b < 8 && i < len(data); b++ {
+			data[i] ^= byte(z >> (8 * b))
+			i++
+		}
+	}
+}
+
+func initBuiltinRaw() {
+	builtinRawOnce.Do(func() {
+		if len(builtinBundle) <= 16 {
+			builtinRawErr = fmt.Errorf("%w: truncated embedded schema bundle", ErrValidate)
+			return
+		}
+		masked := make([]byte, len(builtinBundle)-16)
+		copy(masked, builtinBundle[16:])
+		xorBuiltinStream(masked, builtinBundle[:16])
+
+		zr := flate.NewReader(bytes.NewReader(masked))
+		plain, err := io.ReadAll(zr)
+		_ = zr.Close()
+		clear(masked)
+		if err != nil {
+			builtinRawErr = fmt.Errorf("%w: unpack embedded schema bundle: %v", ErrValidate, err)
+			return
+		}
+		readPart := func(off int) (string, int, bool) {
+			if off+4 > len(plain) {
+				return "", 0, false
+			}
+			n := int(binary.LittleEndian.Uint32(plain[off : off+4]))
+			off += 4
+			if n < 0 || off+n > len(plain) {
+				return "", 0, false
+			}
+			return string(plain[off : off+n]), off + n, true
+		}
+		api, off, ok := readPart(0)
+		if !ok {
+			clear(plain)
+			builtinRawErr = fmt.Errorf("%w: invalid embedded schema part 0", ErrValidate)
+			return
+		}
+		mt, off, ok := readPart(off)
+		if !ok {
+			clear(plain)
+			builtinRawErr = fmt.Errorf("%w: invalid embedded schema part 1", ErrValidate)
+			return
+		}
+		wire, off, ok := readPart(off)
+		if !ok || off != len(plain) {
+			clear(plain)
+			builtinRawErr = fmt.Errorf("%w: invalid embedded schema part 2", ErrValidate)
+			return
+		}
+		clear(plain)
+		builtinAPITL = api
+		builtinMTProtoTL = mt
+		builtinWireTL = wire
+	})
+	if builtinRawErr != nil {
+		panic(builtinRawErr)
+	}
+}
+
 func initBuiltinParse() {
+	initBuiltinRaw()
 	builtinParseOnce.Do(func() {
 		layer, err := layerFromTL([]byte(builtinAPITL))
 		if err != nil {
@@ -118,6 +201,7 @@ func BuiltinLayer() int {
 
 // BuiltinSHA256 returns the SHA-256 digest of the embedded schema inputs.
 func BuiltinSHA256() string {
+	initBuiltinRaw()
 	builtinSHAOnce.Do(func() {
 		h := sha256.New()
 		h.Write([]byte(builtinAPITL))
@@ -131,6 +215,7 @@ func BuiltinSHA256() string {
 // BuiltinWire returns the MTProto wire-level envelope declarations that are
 // commented out in upstream mtproto.tl files.
 func BuiltinWire() []tl.Declaration {
+	initBuiltinRaw()
 	decls, err := tlparse.ParseString(builtinWireTL)
 	if err != nil {
 		panic(err)
