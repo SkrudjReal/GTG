@@ -1,7 +1,6 @@
 package bootstrap
 
 import (
-	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -9,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,6 +51,10 @@ type Connection struct {
 	box         *core.Obfuscation
 	records     bool
 	source      io.Reader
+	writeMu     sync.Mutex
+	header      [4]byte
+	parts       [2][]byte
+	pending     net.Buffers
 	packetCheck atomic.Pointer[packetCheck]
 }
 
@@ -65,7 +69,6 @@ func Dial(ctx context.Context, address string, transport Transport) (*Connection
 	result := &Connection{
 		connection: connection,
 		transport:  transport,
-		source:     bufio.NewReaderSize(connection, 32*1024),
 	}
 	if err := result.writeOpening(); err != nil {
 		_ = connection.Close()
@@ -109,6 +112,8 @@ func (x *Connection) WritePacketTracked(packet []byte) (int, error) {
 			return 0, err
 		}
 	}
+	x.writeMu.Lock()
+	defer x.writeMu.Unlock()
 	if x.box != nil {
 		framed, err := encodeTransport(x.transport, packet, time.Now())
 		if err != nil {
@@ -126,8 +131,7 @@ func (x *Connection) WritePacketTracked(packet []byte) (int, error) {
 			outbound = frameAppData(sealed)
 			clear(sealed)
 		}
-		n := len(outbound)
-		err = writeAll(x.connection, outbound)
+		n, err := writeAllCount(x.connection, outbound)
 		clear(outbound)
 		return n, err
 	}
@@ -174,19 +178,23 @@ func (x *Connection) writeOpening() error {
 	}
 }
 
-func writeFrame(conn net.Conn, header, payload []byte) error {
-	total := len(header) + len(payload)
-	if total <= 1024 {
-		var stack [1024]byte
-		n := copy(stack[:], header)
-		n += copy(stack[n:], payload)
-		err := writeAll(conn, stack[:n])
-		clear(stack[:n])
-		return err
+// writeMu protects both the frame header and the writev descriptors.
+func (x *Connection) writeFrame(headerLen int, payload []byte) (int, error) {
+	header := x.header[:headerLen]
+	if tcp, ok := x.connection.(*net.TCPConn); ok {
+		x.parts[0], x.parts[1] = header, payload
+		x.pending = x.parts[:]
+		n, err := x.pending.WriteTo(tcp)
+		clear(x.parts[:])
+		x.pending = nil
+		return int(n), err
 	}
-	buffers := net.Buffers{header, payload}
-	_, err := buffers.WriteTo(conn)
-	return err
+	n, err := writeAllCount(x.connection, header)
+	if err != nil {
+		return n, err
+	}
+	m, err := writeAllCount(x.connection, payload)
+	return n + m, err
 }
 
 func (x *Connection) writeAbridged(packet []byte) (int, error) {
@@ -194,20 +202,15 @@ func (x *Connection) writeAbridged(packet []byte) (int, error) {
 	if words >= 1<<24 {
 		return 0, ErrTransport
 	}
-	var hdr [4]byte
 	var hdrLen int
 	if words < 0x7f {
 		hdrLen = 1
-		hdr[0] = byte(words)
+		x.header[0] = byte(words)
 	} else {
 		hdrLen = 4
-		hdr[0] = 0x7f
-		hdr[1] = byte(words)
-		hdr[2] = byte(words >> 8)
-		hdr[3] = byte(words >> 16)
+		x.header = [4]byte{0x7f, byte(words), byte(words >> 8), byte(words >> 16)}
 	}
-	err := writeFrame(x.connection, hdr[:hdrLen], packet)
-	return hdrLen + len(packet), err
+	return x.writeFrame(hdrLen, packet)
 }
 
 func padTransportPacket(packet []byte, pad int) ([]byte, error) {
@@ -236,10 +239,8 @@ func (x *Connection) writeIntermediate(packet []byte, padded bool) (int, error) 
 	if len(body) == 0 || len(body) > 1<<20 {
 		return 0, ErrTransport
 	}
-	var header [4]byte
-	binary.LittleEndian.PutUint32(header[:], uint32(len(body)))
-	err = writeFrame(x.connection, header[:], body)
-	return 4 + len(body), err
+	binary.LittleEndian.PutUint32(x.header[:], uint32(len(body)))
+	return x.writeFrame(4, body)
 }
 
 func (x *Connection) readAbridged() ([]byte, error) {
@@ -339,17 +340,27 @@ func plainTransportPacket(packet []byte, transport Transport) []byte {
 }
 
 func writeAll(writer io.Writer, data []byte) error {
+	_, err := writeAllCount(writer, data)
+	return err
+}
+
+func writeAllCount(writer io.Writer, data []byte) (int, error) {
+	total := 0
 	for len(data) != 0 {
 		count, err := writer.Write(data)
-		if err != nil {
-			return err
+		if count < 0 || count > len(data) {
+			return total, ErrTransport
 		}
-		if count <= 0 || count > len(data) {
-			return ErrTransport
+		total += count
+		if err != nil {
+			return total, err
+		}
+		if count == 0 {
+			return total, ErrTransport
 		}
 		data = data[count:]
 	}
-	return nil
+	return total, nil
 }
 
 func (x *Connection) src() io.Reader {
