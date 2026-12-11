@@ -46,7 +46,6 @@ jobs:
           git push origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "Schema update: Telegram layer ${layer}" \
-            --body "Telegram TL snapshot refresh produced by cmd/gtg schema fetch (GITHUB_TOKEN only). Review the schema diff before merging." \
-            --label schema
+            --body "Telegram TL snapshot refresh produced by cmd/gtg schema fetch (GITHUB_TOKEN only). Review the schema diff before merging."
         env:
           GH_TOKEN: ${{ github.token }}
