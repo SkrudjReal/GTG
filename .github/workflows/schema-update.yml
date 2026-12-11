@@ -23,6 +23,7 @@ jobs:
       - run: |
           cp "$RUNNER_TEMP/gtg-schema/api.tl" schema/builtin_api.tl
           cp "$RUNNER_TEMP/gtg-schema/mtproto.tl" schema/builtin_mtproto.tl
+          (cd schema && go generate .)
       - run: go test -p 1 ./... -count=1
       - run: go vet -p 1 ./...
       - id: diff
@@ -38,7 +39,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           branch="schema-update-$(date -u +%Y%m%d-%H%M%S)"
           git checkout -b "$branch"
-          git add schema/builtin_api.tl schema/builtin_mtproto.tl
+          git add schema/builtin_api.tl schema/builtin_mtproto.tl schema/builtin_bundle.dat
           layer=$(grep -m1 '^// LAYER ' schema/builtin_api.tl | awk '{print $3}')
           git commit -m "schema: update embedded Telegram layer to ${layer}"
           git push origin "$branch"
