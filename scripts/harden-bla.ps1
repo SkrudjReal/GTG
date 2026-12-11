@@ -4,6 +4,7 @@ param(
     [string]$BlaVersion = $(if ($env:GTG_BLA_VERSION) { $env:GTG_BLA_VERSION } else { '3.9.1' }),
     [string]$Seed = $env:GTG_BLA_SEED,
     [switch]$NoVerify,
+    [switch]$NoMask,
     [switch]$DryRun
 )
 
@@ -33,7 +34,9 @@ if ($nodeMajor -lt 22) {
 }
 
 $verifyEnabled = (-not $NoVerify) -and ($env:GTG_BLA_VERIFY -ne '0')
+$maskEnabled = (-not $NoMask) -and ($env:GTG_BLA_MASK -ne '0')
 $dryRunEnabled = $DryRun -or ($env:GTG_BLA_DRY_RUN -eq '1')
+$maskScript = Join-Path $PSScriptRoot 'mask-bla.mjs'
 
 $skipExt = @('.sha256', '.json', '.txt', '.md', '.sig', '.asc')
 $binaries = Get-ChildItem -LiteralPath $TargetDir -File | Where-Object {
@@ -62,6 +65,12 @@ foreach ($bin in $binaries) {
         & npx -y "bla-agents@$BlaVersion" verify $bin.FullName | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw "harden-bla: bla verify failed for $($bin.Name) with exit code $LASTEXITCODE"
+        }
+    }
+    if ($maskEnabled) {
+        & node $maskScript $bin.FullName
+        if ($LASTEXITCODE -ne 0) {
+            throw "harden-bla: mask-bla failed for $($bin.Name) with exit code $LASTEXITCODE"
         }
     }
 }
