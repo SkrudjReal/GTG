@@ -389,41 +389,24 @@ func decodeBotEntitiesValue(value []byte) []Entity {
 	result := make([]Entity, 0, len(items))
 	for _, item := range items {
 		entity := Entity{Raw: append([]byte(nil), item...)}
-		visitObjectFields(item, func(key, val []byte) {
-			switch string(key) {
-			case "type":
-				if entity.Type == "" {
-					entity.Type = string(unquoteRaw(val))
-				}
-			case "offset":
-				if v, ok := integer(val); ok {
-					entity.Offset = int(v)
-				}
-			case "length":
-				if v, ok := integer(val); ok {
-					entity.Length = int(v)
-				}
-			case "url":
-				if entity.URL == "" {
-					entity.URL = string(unquoteRaw(val))
-				}
-			case "language":
-				if entity.Language == "" {
-					entity.Language = string(unquoteRaw(val))
-				}
-			case "custom_emoji_id":
-				if entity.CustomEmojiID == "" {
-					entity.CustomEmojiID = string(unquoteRaw(val))
-				}
-			case "user":
-				if entity.User == nil {
-					user := decodeUser(val)
-					if user.ID != 0 {
-						entity.User = &user
-					}
-				}
+		entity.Type = string(stringField(item, "type"))
+		if offset, ok := objectField(item, "offset"); ok {
+			value, _ := integer(offset)
+			entity.Offset = int(value)
+		}
+		if length, ok := objectField(item, "length"); ok {
+			value, _ := integer(length)
+			entity.Length = int(value)
+		}
+		entity.URL = string(stringField(item, "url"))
+		entity.Language = string(stringField(item, "language"))
+		entity.CustomEmojiID = string(stringField(item, "custom_emoji_id"))
+		if user, ok := objectField(item, "user"); ok {
+			value := decodeUser(user)
+			if value.ID != 0 {
+				entity.User = &value
 			}
-		})
+		}
 		result = append(result, entity)
 	}
 	return result
@@ -495,41 +478,31 @@ func decodeBotForward(data []byte) *ForwardInfo {
 
 func decodeBotForwardValue(value []byte) *ForwardInfo {
 	result := &ForwardInfo{Raw: append([]byte(nil), value...)}
-	visitObjectFields(value, func(key, val []byte) {
-		switch string(key) {
-		case "date":
-			if result.Date == 0 {
-				result.Date, _ = integer(val)
-			}
-		case "author_signature":
-			if result.Signature == nil {
-				result.Signature = unquoteRaw(val)
-			}
-		case "sender_user":
-			if result.FromUser == nil {
-				user := decodeUser(val)
-				if user.ID != 0 {
-					result.FromUser = &user
-				}
-			}
-		case "sender_user_name":
-			if len(result.FromName) == 0 {
-				result.FromName = unquoteRaw(val)
-			}
-		case "sender_chat":
-			if result.FromChat == nil {
-				chat := decodeChat(val)
-				if chat.ID != 0 {
-					result.FromChat = &chat
-				}
-			}
-		case "chat":
-			decoded := decodeChat(val)
-			if decoded.ID != 0 {
-				result.FromChat = &decoded
-			}
+	if date, ok := objectField(value, "date"); ok {
+		result.Date, _ = integer(date)
+	}
+	result.Signature = stringField(value, "author_signature")
+	if sender, ok := objectField(value, "sender_user"); ok {
+		user := decodeUser(sender)
+		if user.ID != 0 {
+			result.FromUser = &user
 		}
-	})
+	}
+	if name := stringField(value, "sender_user_name"); len(name) > 0 {
+		result.FromName = name
+	}
+	if sender, ok := objectField(value, "sender_chat"); ok {
+		chat := decodeChat(sender)
+		if chat.ID != 0 {
+			result.FromChat = &chat
+		}
+	}
+	if chat, ok := objectField(value, "chat"); ok {
+		decoded := decodeChat(chat)
+		if decoded.ID != 0 {
+			result.FromChat = &decoded
+		}
+	}
 	return result
 }
 

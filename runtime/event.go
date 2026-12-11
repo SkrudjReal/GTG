@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/i-execute/GTG/tl"
 )
@@ -215,8 +218,7 @@ func DecodeBotUpdate(data []byte) (Update, error) {
 
 func decodeValidBotUpdate(data []byte) (Update, error) {
 	var (
-		hasID             bool
-		id                int64
+		idVal             []byte
 		msgData           []byte
 		editedMsgData     []byte
 		channelPostData   []byte
@@ -231,11 +233,8 @@ func decodeValidBotUpdate(data []byte) (Update, error) {
 	visitObjectFields(data, func(key, value []byte) {
 		switch string(key) {
 		case "update_id":
-			if !hasID {
-				if v, ok := integer(value); ok && v >= 0 {
-					id = v
-					hasID = true
-				}
+			if idVal == nil {
+				idVal = value
 			}
 		case "message":
 			if msgData == nil {
@@ -279,7 +278,8 @@ func decodeValidBotUpdate(data []byte) (Update, error) {
 			}
 		}
 	})
-	if !hasID {
+	id, ok := integer(idVal)
+	if !ok || id < 0 {
 		return Update{}, ErrUpdate
 	}
 	result := Update{ID: id, Transport: TransportBotAPI, Raw: data}
@@ -318,30 +318,40 @@ func decodeValidBotUpdate(data []byte) (Update, error) {
 
 func decodeMessage(data []byte) *Message {
 	var (
-		hasID, hasText, hasService, hasMedia bool
-		id, date                             int64
-		chatVal, fromVal, textVal            []byte
-		captionVal, entitiesVal, capEntVal   []byte
-		replyVal, quoteVal, forwardVal       []byte
-		groupVal, spoilerVal, docVal         []byte
+		hasText, hasService, hasMedia      bool
+		idVal, dateVal                     []byte
+		chatVal, fromVal, textVal          []byte
+		captionVal, entitiesVal, capEntVal []byte
+		replyVal, quoteVal, forwardVal     []byte
+		groupVal, spoilerVal, docVal       []byte
 	)
+	attrs := make(map[string]any)
 	visitObjectFields(data, func(key, value []byte) {
 		k := string(key)
+		if attrs != nil {
+			if name, ok := attributeName(k); ok {
+				v, ok := attributeValue(value, k == "chat" || k == "from")
+				if ok {
+					attrs[name] = v
+				} else {
+					attrs = nil
+				}
+			} else {
+				attrs = nil
+			}
+		}
 		switch k {
 		case "message_id":
-			if !hasID {
-				if v, ok := integer(value); ok && v > 0 {
-					id = v
-					hasID = true
-				}
+			if idVal == nil {
+				idVal = value
 			}
 		case "chat":
 			if chatVal == nil {
 				chatVal = value
 			}
 		case "date":
-			if date == 0 {
-				date, _ = integer(value)
+			if dateVal == nil {
+				dateVal = value
 			}
 		case "from":
 			if fromVal == nil {
@@ -402,18 +412,16 @@ func decodeMessage(data []byte) *Message {
 			}
 		}
 	})
-	if !hasID || chatVal == nil {
+	id, ok := integer(idVal)
+	if !ok || id <= 0 || chatVal == nil {
 		return nil
 	}
 	chat := decodeChat(chatVal)
 	if chat.ID == 0 {
 		return nil
 	}
-	result := &Message{ID: id, Date: date, Chat: chat, Raw: data}
-	var attrs map[string]any
-	if err := json.Unmarshal(data, &attrs); err == nil {
-		result.Attrs = attrs
-	}
+	date, _ := integer(dateVal)
+	result := &Message{ID: id, Date: date, Chat: chat, Raw: data, Attrs: attrs}
 	if fromVal != nil {
 		value := decodeUser(fromVal)
 		if value.ID != 0 {
@@ -439,7 +447,7 @@ func decodeMessage(data []byte) *Message {
 		result.Forward = decodeBotForwardValue(forwardVal)
 	}
 	if len(groupVal) > 1 && groupVal[0] == '"' {
-		result.GroupedID, _ = integer(groupVal[1 : len(groupVal)-1])
+		result.GroupedID, _ = strconv.ParseInt(string(groupVal[1:len(groupVal)-1]), 10, 64)
 	}
 	if spoilerVal != nil {
 		result.HasSpoiler = bytes.Equal(spoilerVal, []byte("true"))
@@ -544,100 +552,98 @@ func decodeChatMemberUpdate(data []byte) *ChatMemberUpdate {
 }
 
 func decodeUser(data []byte) User {
-	result := User{Raw: data}
-	visitObjectFields(data, func(key, value []byte) {
-		switch string(key) {
-		case "id":
-			if result.ID == 0 {
-				result.ID, _ = integer(value)
-			}
-		case "username":
-			if result.Username == nil {
-				result.Username = unquoteRaw(value)
-			}
-		case "first_name":
-			if result.FirstName == nil {
-				result.FirstName = unquoteRaw(value)
-			}
-		case "last_name":
-			if result.LastName == nil {
-				result.LastName = unquoteRaw(value)
-			}
-		case "is_bot":
-			result.IsBot = bytes.Equal(value, []byte("true"))
-		}
-	})
-	if result.ID == 0 {
+	identifier, ok := objectField(data, "id")
+	if !ok {
 		return User{}
+	}
+	id, ok := integer(identifier)
+	if !ok || id == 0 {
+		return User{}
+	}
+	result := User{ID: id, Raw: data, Username: stringField(data, "username"), FirstName: stringField(data, "first_name"), LastName: stringField(data, "last_name")}
+	if bot, ok := objectField(data, "is_bot"); ok {
+		result.IsBot = bytes.Equal(bot, []byte("true"))
 	}
 	return result
 }
 
 func decodeChat(data []byte) Chat {
-	result := Chat{Raw: data}
-	visitObjectFields(data, func(key, value []byte) {
-		switch string(key) {
-		case "id":
-			if result.ID == 0 {
-				result.ID, _ = integer(value)
-			}
-		case "type":
-			if result.Type == nil {
-				result.Type = unquoteRaw(value)
-			}
-		case "title":
-			if result.Title == nil {
-				result.Title = unquoteRaw(value)
-			}
-		case "username":
-			if result.Username == nil {
-				result.Username = unquoteRaw(value)
-			}
-		}
-	})
-	if result.ID == 0 {
+	identifier, ok := objectField(data, "id")
+	if !ok {
 		return Chat{}
 	}
-	return result
+	id, ok := integer(identifier)
+	if !ok || id == 0 {
+		return Chat{}
+	}
+	return Chat{ID: id, Type: stringField(data, "type"), Title: stringField(data, "title"), Username: stringField(data, "username"), Raw: data}
 }
 
 func decodeFile(data []byte) *File {
-	result := &File{Raw: data}
-	visitObjectFields(data, func(key, value []byte) {
-		switch string(key) {
-		case "file_id":
-			if result.ID == nil {
-				result.ID = unquoteRaw(value)
-			}
-		case "file_unique_id":
-			if result.UniqueID == nil {
-				result.UniqueID = unquoteRaw(value)
-			}
-		case "file_name":
-			if result.Name == nil {
-				result.Name = unquoteRaw(value)
-			}
-		case "mime_type":
-			if result.MIMEType == nil {
-				result.MIMEType = unquoteRaw(value)
-			}
-		case "file_size":
-			if result.Size == 0 {
-				result.Size, _ = integer(value)
-			}
-		}
-	})
-	if len(result.ID) == 0 {
+	identifier := stringField(data, "file_id")
+	if len(identifier) == 0 {
 		return nil
+	}
+	result := &File{ID: identifier, UniqueID: stringField(data, "file_unique_id"), Name: stringField(data, "file_name"), MIMEType: stringField(data, "mime_type"), Raw: data}
+	if size, ok := objectField(data, "file_size"); ok {
+		result.Size, _ = integer(size)
 	}
 	return result
 }
 
-func unquoteRaw(value []byte) Bytes {
-	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
-		return nil
+// The input has already passed json.Valid. Keep the public attribute map owned
+// and use encoding/json for escaped strings and compound values.
+func attributeName(key string) (string, bool) {
+	if !strings.ContainsRune(key, '\\') && utf8.ValidString(key) {
+		return key, true
 	}
-	return Bytes(value[1 : len(value)-1])
+	var name string
+	err := json.Unmarshal([]byte(`"`+key+`"`), &name)
+	return name, err == nil
+}
+
+func attributeValue(raw []byte, flatObject bool) (any, bool) {
+	switch raw[0] {
+	case '"':
+		inner := raw[1 : len(raw)-1]
+		if bytes.IndexByte(inner, '\\') < 0 && utf8.Valid(inner) {
+			return string(inner), true
+		}
+	case 't':
+		return true, true
+	case 'f':
+		return false, true
+	case 'n':
+		return nil, true
+	case '{':
+		if flatObject {
+			fields := make(map[string]any)
+			visitObjectFields(raw, func(key, value []byte) {
+				if fields == nil {
+					return
+				}
+				name, ok := attributeName(string(key))
+				if !ok {
+					fields = nil
+					return
+				}
+				v, ok := attributeValue(value, false)
+				if !ok {
+					fields = nil
+					return
+				}
+				fields[name] = v
+			})
+			return fields, fields != nil
+		}
+	case '[':
+	default:
+		n, err := strconv.ParseFloat(string(raw), 64)
+		return n, err == nil
+	}
+	var v any
+	err := json.Unmarshal(raw, &v)
+	return v, err == nil
 }
 
 func visitObjectFields(data []byte, fn func(key, value []byte)) {
@@ -969,29 +975,11 @@ func stringField(data []byte, name string) Bytes {
 }
 
 func integer(data []byte) (int64, bool) {
-	if len(data) == 0 {
+	n, err := strconv.ParseInt(string(data), 10, 64)
+	if err != nil {
 		return 0, false
 	}
-	negative := false
-	index := 0
-	if data[0] == '-' {
-		negative = true
-		index++
-	}
-	if index == len(data) {
-		return 0, false
-	}
-	var value int64
-	for ; index < len(data); index++ {
-		if data[index] < '0' || data[index] > '9' || value > (1<<63-1)/10 {
-			return 0, false
-		}
-		value = value*10 + int64(data[index]-'0')
-	}
-	if negative {
-		return -value, true
-	}
-	return value, true
+	return n, true
 }
 
 func stringTokenEqual(token []byte, wanted string) bool {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -74,8 +75,6 @@ type Client struct {
 	filePathPrefix   string
 	mu               sync.Mutex
 }
-
-var jsonContentTypeHeader = []string{"application/json"}
 
 func New(token string, options ...Option) (*Client, error) {
 	if token == "" || strings.ContainsAny(token, "/?&# \t\r\n") {
@@ -265,7 +264,7 @@ func (x *Client) Download(ctx context.Context, filePath string) ([]byte, error) 
 	if response.StatusCode != http.StatusOK {
 		return nil, ErrResponse
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, x.value.maxDownload+1))
+	body, err := io.ReadAll(io.LimitReader(response.Body, limitWithSentinel(x.value.maxDownload)))
 	if err != nil {
 		return nil, ErrResponse
 	}
@@ -279,19 +278,13 @@ func (x *Client) Download(ctx context.Context, filePath string) ([]byte, error) 
 func (x *Client) newPostRequest(ctx context.Context, method string, body []byte, contentType string) *http.Request {
 	u := x.baseURL
 	u.Path = x.methodPathPrefix + method
-	var ct []string
-	if contentType == "application/json" {
-		ct = jsonContentTypeHeader
-	} else {
-		ct = []string{contentType}
-	}
 	req := &http.Request{
 		Method:     http.MethodPost,
 		URL:        &u,
 		Proto:      "HTTP/1.1",
 		ProtoMajor: 1,
 		ProtoMinor: 1,
-		Header:     http.Header{"Content-Type": ct},
+		Header:     http.Header{"Content-Type": {contentType}},
 		Host:       u.Host,
 	}
 	if len(body) == 0 {
@@ -570,24 +563,37 @@ var respSlicePool = sync.Pool{New: func() any {
 	return &b
 }}
 
+func limitWithSentinel(limit int64) int64 {
+	if limit == math.MaxInt64 {
+		return limit
+	}
+	return limit + 1
+}
+
 func readResponseBody(body io.Reader, limit int64) ([]byte, *[]byte, bool, error) {
 	bp := respSlicePool.Get().(*[]byte)
 	buf := (*bp)[:0]
+	readLimit := limitWithSentinel(limit)
 	for {
 		if len(buf) == cap(buf) {
-			nextCap := cap(buf) * 2
-			if nextCap < 4096 {
-				nextCap = 4096
+			// Clamp before converting back to int on 32-bit platforms.
+			maxCap := int(min(readLimit, int64(math.MaxInt)))
+			if len(buf) == maxCap {
+				var extra [1]byte
+				n, err := io.ReadFull(body, extra[:])
+				*bp = buf
+				if err == io.EOF {
+					err = nil
+				}
+				return buf, bp, n != 0, err
 			}
-			if int64(nextCap) > limit+1 {
-				nextCap = int(limit + 1)
-			}
+			nextCap := cap(buf) + min(cap(buf), maxCap-cap(buf))
 			grown := make([]byte, len(buf), nextCap)
 			copy(grown, buf)
 			clear(buf)
 			buf = grown
 		}
-		remain := (limit + 1) - int64(len(buf))
+		remain := readLimit - int64(len(buf))
 		end := cap(buf)
 		if int64(end-len(buf)) > remain {
 			end = len(buf) + int(remain)
