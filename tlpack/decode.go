@@ -3,6 +3,7 @@ package tlpack
 import (
 	"encoding/binary"
 	"math"
+	"math/bits"
 	"strconv"
 )
 
@@ -45,7 +46,14 @@ func (a *Arena) Reset() {
 	}
 	// Drop borrowed input and schema references while keeping the value arrays.
 	for _, obj := range a.objects[:a.objN] {
-		clear(obj.values)
+		if len(obj.values) <= 64 && obj.dirty != ^uint64(0) {
+			for m := obj.dirty; m != 0; m &= m - 1 {
+				obj.values[bits.TrailingZeros64(m)] = Value{}
+			}
+		} else {
+			clear(obj.values)
+		}
+		obj.dirty = 0
 		obj.plan = nil
 	}
 	for _, list := range a.lists[:a.listN] {
@@ -170,11 +178,16 @@ func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, aren
 	if cap(obj.values) < len(plan.ops) {
 		obj.values = make([]Value, len(plan.ops))
 	} else {
-		obj.values = obj.values[:len(plan.ops)]
-		for index := range obj.values {
-			obj.values[index] = Value{}
+		if len(obj.values) <= 64 && obj.dirty != 0 && obj.dirty != ^uint64(0) {
+			for m := obj.dirty; m != 0; m &= m - 1 {
+				obj.values[bits.TrailingZeros64(m)] = Value{}
+			}
+		} else {
+			clear(obj.values)
 		}
+		obj.values = obj.values[:len(plan.ops)]
 	}
+	obj.dirty = 0
 	obj.plan = plan
 	in.depth = 1 // The caller supplies storage for the root object.
 	if err := in.decodeFields(obj); err != nil {
@@ -245,8 +258,17 @@ func (d *decoder) readBytes() ([]byte, error) {
 	if d.remaining() < padding {
 		return nil, ErrCodec
 	}
-	for _, item := range d.data[d.pos : d.pos+padding] {
-		if item != 0 {
+	switch padding {
+	case 1:
+		if d.data[d.pos] != 0 {
+			return nil, ErrCodec
+		}
+	case 2:
+		if d.data[d.pos]|d.data[d.pos+1] != 0 {
+			return nil, ErrCodec
+		}
+	case 3:
+		if d.data[d.pos]|d.data[d.pos+1]|d.data[d.pos+2] != 0 {
 			return nil, ErrCodec
 		}
 	}
@@ -262,15 +284,15 @@ func (d *decoder) enter() error {
 	return nil
 }
 
-func (d *decoder) leave() { d.depth-- }
-
 func (d *decoder) decodeObject(plan *Plan) (*Object, error) {
-	if err := d.enter(); err != nil {
-		return nil, err
+	if d.depth >= d.limits.MaxDepth {
+		return nil, ErrLimit
 	}
-	defer d.leave()
+	d.depth++
 	obj := d.arena.object(plan, len(plan.ops))
-	if err := d.decodeFields(obj); err != nil {
+	err := d.decodeFields(obj)
+	d.depth--
+	if err != nil {
 		return nil, err
 	}
 	return obj, nil
@@ -278,10 +300,75 @@ func (d *decoder) decodeObject(plan *Plan) (*Object, error) {
 
 func (d *decoder) decodeFields(obj *Object) error {
 	plan := obj.plan
-	for ord := range plan.ops {
-		next := &plan.ops[ord]
+	ops := plan.ops
+	vals := obj.values
+	var dirty uint64
+	if len(ops) > 64 {
+		dirty = ^uint64(0)
+	}
+	if plan.singleFlagOrd >= 0 {
+		flagOrd := int(plan.singleFlagOrd)
+		for ord := 0; ord < flagOrd; ord++ {
+			next := &ops[ord]
+			value, err := d.decodeValue(next)
+			if err != nil {
+				if unknown, ok := err.(*UnknownError); ok {
+					unknown.Path[d.depth-1] = next.name
+				}
+				obj.dirty = dirty
+				return err
+			}
+			vals[ord] = value
+			dirty |= 1 << uint(ord)
+		}
+		word, err := d.readU32()
+		if err != nil {
+			obj.dirty = dirty
+			return err
+		}
+		vals[flagOrd] = VInt32(int32(word))
+		dirty |= 1 << uint(flagOrd)
+		if word == 0 {
+			for _, ord8 := range plan.zeroFlagOpsAfter {
+				ord := int(ord8)
+				next := &ops[ord]
+				value, err := d.decodeValue(next)
+				if err != nil {
+					if unknown, ok := err.(*UnknownError); ok {
+						unknown.Path[d.depth-1] = next.name
+					}
+					obj.dirty = dirty
+					return err
+				}
+				vals[ord] = value
+				dirty |= 1 << uint(ord)
+			}
+			obj.dirty = dirty
+			return nil
+		}
+		for ord := flagOrd + 1; ord < len(ops); ord++ {
+			next := &ops[ord]
+			if next.slot >= 0 && word&(1<<next.bit) == 0 {
+				continue
+			}
+			value, err := d.decodeValue(next)
+			if err != nil {
+				if unknown, ok := err.(*UnknownError); ok {
+					unknown.Path[d.depth-1] = next.name
+				}
+				obj.dirty = dirty
+				return err
+			}
+			vals[ord] = value
+			dirty |= 1 << uint(ord)
+		}
+		obj.dirty = dirty
+		return nil
+	}
+	for ord := range ops {
+		next := &ops[ord]
 		if next.slot >= 0 {
-			word := uint32(obj.values[next.slot].i)
+			word := uint32(vals[next.slot].i)
 			if word&(1<<next.bit) == 0 {
 				continue
 			}
@@ -291,10 +378,15 @@ func (d *decoder) decodeFields(obj *Object) error {
 			if unknown, ok := err.(*UnknownError); ok {
 				unknown.Path[d.depth-1] = next.name
 			}
+			obj.dirty = dirty
 			return err
 		}
-		obj.values[ord] = value
+		vals[ord] = value
+		if uint(ord) < 64 {
+			dirty |= 1 << uint(ord)
+		}
 	}
+	obj.dirty = dirty
 	return nil
 }
 
@@ -341,13 +433,13 @@ func (d *decoder) decodeValue(item *op) (Value, error) {
 		if err != nil {
 			return Value{}, err
 		}
-		return Value{kind: KindInt128, b: raw, borrowed: true}, nil
+		return borrowFixed(KindInt128, raw), nil
 	case opInt256:
 		raw, err := d.readFixed(32)
 		if err != nil {
 			return Value{}, err
 		}
-		return Value{kind: KindInt256, b: raw, borrowed: true}, nil
+		return borrowFixed(KindInt256, raw), nil
 	case opTrue:
 		return VTrue(), nil
 	case opBoxed:
@@ -374,24 +466,30 @@ func (d *decoder) decodeValue(item *op) (Value, error) {
 		}
 		return VObject(obj), nil
 	case opVector:
-		if err := d.enter(); err != nil {
-			return Value{}, err
+		if d.depth >= d.limits.MaxDepth {
+			return Value{}, ErrLimit
 		}
-		defer d.leave()
+		d.depth++
 		constructor, err := d.readU32()
 		if err != nil {
+			d.depth--
 			return Value{}, err
 		}
 		if constructor != vectorID {
+			d.depth--
 			return Value{}, ErrCodec
 		}
-		return d.decodeList(item.item)
+		v, err := d.decodeList(item.item)
+		d.depth--
+		return v, err
 	case opBareVector:
-		if err := d.enter(); err != nil {
-			return Value{}, err
+		if d.depth >= d.limits.MaxDepth {
+			return Value{}, ErrLimit
 		}
-		defer d.leave()
-		return d.decodeList(item.item)
+		d.depth++
+		v, err := d.decodeList(item.item)
+		d.depth--
+		return v, err
 	}
 	return Value{}, ErrCodec
 }

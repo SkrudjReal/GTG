@@ -1,6 +1,10 @@
 package tlpack
 
-import "strconv"
+import (
+	"math/bits"
+	"strconv"
+	"unsafe"
+)
 
 type Kind uint8
 
@@ -19,14 +23,28 @@ const (
 	KindInt256
 )
 
+// Value is a compact 56-byte tagged union (two GC pointer slots: b.ptr and ptr).
+// i, f, and b preserve direct field semantics; ptr stores either *Object or the
+// backing *Value pointer for KindList (with i holding list length).
 type Value struct {
 	kind     Kind
 	borrowed bool
 	i        int64
 	f        float64
 	b        []byte
-	obj      *Object
-	list     []Value
+	ptr      unsafe.Pointer
+}
+
+func (v Value) rawBytes() []byte {
+	return v.b
+}
+
+func (v Value) rawObj() *Object {
+	return (*Object)(v.ptr)
+}
+
+func (v Value) rawList() []Value {
+	return unsafe.Slice((*Value)(v.ptr), int(v.i))
 }
 
 func VInt32(value int32) Value {
@@ -42,7 +60,7 @@ func VFloat64(value float64) Value {
 }
 
 func VString(value string) Value {
-	return Value{kind: KindString, b: []byte(value)}
+	return Value{kind: KindString, b: unsafe.Slice(unsafe.StringData(value), len(value))}
 }
 
 func VBytes(value []byte) Value {
@@ -50,11 +68,15 @@ func VBytes(value []byte) Value {
 }
 
 func VInt128(value [16]byte) Value {
-	return Value{kind: KindInt128, b: append([]byte(nil), value[:]...)}
+	cp := new([16]byte)
+	*cp = value
+	return Value{kind: KindInt128, b: cp[:]}
 }
 
 func VInt256(value [32]byte) Value {
-	return Value{kind: KindInt256, b: append([]byte(nil), value[:]...)}
+	cp := new([32]byte)
+	*cp = value
+	return Value{kind: KindInt256, b: cp[:]}
 }
 
 func BorrowString(value []byte) Value {
@@ -65,16 +87,20 @@ func BorrowBytes(value []byte) Value {
 	return Value{kind: KindBytes, b: value, borrowed: true}
 }
 
+func borrowFixed(kind Kind, value []byte) Value {
+	return Value{kind: kind, b: value, borrowed: true}
+}
+
 func VTrue() Value {
 	return Value{kind: KindTrue, i: 1}
 }
 
 func VObject(value *Object) Value {
-	return Value{kind: KindObject, obj: value}
+	return Value{kind: KindObject, ptr: unsafe.Pointer(value)}
 }
 
 func VList(items []Value) Value {
-	return Value{kind: KindList, list: items}
+	return Value{kind: KindList, ptr: unsafe.Pointer(unsafe.SliceData(items)), i: int64(len(items))}
 }
 
 func VUnknown(value Unknown) Value {
@@ -109,6 +135,9 @@ func (v Value) Float64() (float64, bool) {
 func (v Value) String() (string, bool) {
 	if v.kind != KindString {
 		return "", false
+	}
+	if !v.borrowed {
+		return unsafe.String(unsafe.SliceData(v.b), len(v.b)), true
 	}
 	return string(v.b), true
 }
@@ -149,14 +178,14 @@ func (v Value) Object() (*Object, bool) {
 	if v.kind != KindObject {
 		return nil, false
 	}
-	return v.obj, true
+	return v.rawObj(), true
 }
 
 func (v Value) List() ([]Value, bool) {
 	if v.kind != KindList {
 		return nil, false
 	}
-	return v.list, true
+	return v.rawList(), true
 }
 
 func (v Value) Unknown() (Unknown, bool) {
@@ -167,29 +196,104 @@ func (v Value) Unknown() (Unknown, bool) {
 }
 
 func (v Value) Copy() Value {
-	out := Value{kind: v.kind, i: v.i, f: v.f, borrowed: false}
-	if v.b != nil {
-		out.b = append([]byte(nil), v.b...)
-	}
-	if v.obj != nil {
-		out.obj = v.obj.Copy()
-	}
-	if v.list != nil {
-		out.list = make([]Value, len(v.list))
-		for index := range v.list {
-			out.list[index] = v.list[index].Copy()
+	switch v.kind {
+	case KindString:
+		if !v.borrowed {
+			return v
 		}
+		return VString(string(v.b))
+	case KindBytes, KindInt128, KindInt256, KindUnknown:
+		out := Value{kind: v.kind, i: v.i}
+		if v.b != nil {
+			out.b = append([]byte(nil), v.b...)
+		}
+		return out
+	case KindObject:
+		if v.ptr == nil {
+			return Value{kind: KindObject}
+		}
+		return Value{kind: KindObject, ptr: unsafe.Pointer(v.rawObj().Copy())}
+	case KindList:
+		items := v.rawList()
+		if items == nil {
+			return Value{kind: KindList}
+		}
+		cp := make([]Value, len(items))
+		for index := range items {
+			cp[index] = items[index].Copy()
+		}
+		return Value{kind: KindList, ptr: unsafe.Pointer(unsafe.SliceData(cp)), i: int64(len(cp))}
+	default:
+		return Value{kind: v.kind, i: v.i, f: v.f}
 	}
-	return out
 }
 
 type Object struct {
 	plan   *Plan
 	values []Value
+	dirty  uint64 // bitmask of written slots for <=64-field plans; ^uint64(0) for >64
 }
 
+// Single-allocation backing containers for common object field counts.
+type (
+	objSlab4 struct {
+		obj  Object
+		vals [4]Value
+	}
+	objSlab8 struct {
+		obj  Object
+		vals [8]Value
+	}
+	objSlab16 struct {
+		obj  Object
+		vals [16]Value
+	}
+	objSlab24 struct {
+		obj  Object
+		vals [24]Value
+	}
+)
+
 func NewObject(plan *Plan) *Object {
-	return &Object{plan: plan, values: make([]Value, len(plan.ops))}
+	n := len(plan.ops)
+	switch {
+	case n == 0:
+		return &Object{plan: plan}
+	case n <= 4:
+		s := &objSlab4{obj: Object{plan: plan}}
+		s.obj.values = s.vals[:n]
+		return &s.obj
+	case n <= 8:
+		s := &objSlab8{obj: Object{plan: plan}}
+		s.obj.values = s.vals[:n]
+		return &s.obj
+	case n <= 16:
+		s := &objSlab16{obj: Object{plan: plan}}
+		s.obj.values = s.vals[:n]
+		return &s.obj
+	case n <= 24:
+		s := &objSlab24{obj: Object{plan: plan}}
+		s.obj.values = s.vals[:n]
+		return &s.obj
+	default:
+		return &Object{plan: plan, values: make([]Value, n)}
+	}
+}
+
+func (o *Object) setSlot(index int, value Value) {
+	if value.kind == KindInvalid {
+		o.values[index] = Value{}
+		if uint(index) < 64 && o.dirty != ^uint64(0) {
+			o.dirty &^= 1 << uint(index)
+		}
+		return
+	}
+	o.values[index] = value
+	if uint(index) < 64 {
+		o.dirty |= 1 << uint(index)
+	} else {
+		o.dirty = ^uint64(0)
+	}
 }
 
 func (o *Object) Plan() *Plan {
@@ -217,7 +321,7 @@ func (o *Object) SetValueAt(index int, value Value) bool {
 	if o == nil || index < 0 || index >= len(o.values) {
 		return false
 	}
-	o.values[index] = value
+	o.setSlot(index, value)
 	return true
 }
 
@@ -240,7 +344,7 @@ func (o *Object) Set(name string, value Value) bool {
 	if !ok {
 		return false
 	}
-	o.values[index] = value
+	o.setSlot(index, value)
 	return true
 }
 
@@ -259,24 +363,34 @@ func (o *Object) EachField(fn func(name string, value Value) bool) {
 }
 
 func (o *Object) At(path string) (Value, bool) {
-	current := Value{kind: KindObject, obj: o}
-	for _, segment := range splitPath(path) {
+	current := VObject(o)
+	for start := 0; start <= len(path); {
+		end := start
+		for end < len(path) && path[end] != '.' {
+			end++
+		}
+		segment := path[start:end]
 		switch current.kind {
 		case KindObject:
-			next, ok := current.obj.Field(segment)
+			next, ok := current.rawObj().Field(segment)
 			if !ok {
 				return Value{}, false
 			}
 			current = next
 		case KindList:
+			items := current.rawList()
 			index, err := strconv.Atoi(segment)
-			if err != nil || index < 0 || index >= len(current.list) {
+			if err != nil || index < 0 || index >= len(items) {
 				return Value{}, false
 			}
-			current = current.list[index]
+			current = items[index]
 		default:
 			return Value{}, false
 		}
+		if end == len(path) {
+			break
+		}
+		start = end + 1
 	}
 	return current, true
 }
@@ -285,21 +399,26 @@ func (o *Object) Copy() *Object {
 	if o == nil {
 		return nil
 	}
-	out := &Object{plan: o.plan, values: make([]Value, len(o.values))}
-	for index := range o.values {
-		out.values[index] = o.values[index].Copy()
+	if o.plan == nil {
+		out := &Object{values: make([]Value, len(o.values)), dirty: o.dirty}
+		for index := range o.values {
+			out.values[index] = o.values[index].Copy()
+		}
+		return out
 	}
-	return out
-}
-
-func splitPath(path string) []string {
-	segments := make([]string, 0, 4)
-	start := 0
-	for index := 0; index <= len(path); index++ {
-		if index == len(path) || path[index] == '.' {
-			segments = append(segments, path[start:index])
-			start = index + 1
+	out := NewObject(o.plan)
+	if len(o.values) <= 64 && o.dirty != 0 && o.dirty != ^uint64(0) {
+		out.dirty = o.dirty
+		for m := o.dirty; m != 0; m &= m - 1 {
+			idx := bits.TrailingZeros64(m)
+			out.values[idx] = o.values[idx].Copy()
+		}
+		return out
+	}
+	for index := range o.values {
+		if o.values[index].kind != KindInvalid {
+			out.setSlot(index, o.values[index].Copy())
 		}
 	}
-	return segments
+	return out
 }

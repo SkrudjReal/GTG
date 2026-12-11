@@ -47,7 +47,8 @@ func valueToAny(val Value) (any, bool) {
 	case KindDouble:
 		return val.f, true
 	case KindString:
-		return string(val.b), true
+		s, _ := val.String()
+		return s, true
 	case KindBytes:
 		return append([]byte(nil), val.b...), true
 	case KindInt128, KindInt256:
@@ -55,13 +56,15 @@ func valueToAny(val Value) (any, bool) {
 	case KindTrue:
 		return val.i != 0, true
 	case KindObject:
-		if val.obj == nil {
+		obj := val.rawObj()
+		if obj == nil {
 			return nil, false
 		}
-		return ObjectToDynamic(val.obj), true
+		return ObjectToDynamic(obj), true
 	case KindList:
-		out := make([]any, len(val.list))
-		for index, item := range val.list {
+		items := val.rawList()
+		out := make([]any, len(items))
+		for index, item := range items {
 			converted, ok := valueToAny(item)
 			if ok {
 				out[index] = converted
@@ -114,7 +117,7 @@ func dynamicPlanToObject(reg *Registry, plan *Plan, fields map[string]any, depth
 		if next.kind == opTrue {
 			if flag, ok := raw.(bool); ok {
 				if flag {
-					obj.values[ord] = VTrue()
+					obj.setSlot(ord, VTrue())
 				}
 				continue
 			}
@@ -124,7 +127,7 @@ func dynamicPlanToObject(reg *Registry, plan *Plan, fields map[string]any, depth
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s.%s: %v", ErrCodec, plan.Name, next.name, err)
 		}
-		obj.values[ord] = converted
+		obj.setSlot(ord, converted)
 	}
 	return obj, nil
 }

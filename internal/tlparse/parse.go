@@ -14,18 +14,24 @@ import (
 var ErrParse = errors.New("gtg: invalid TL schema source")
 
 func Parse(source []byte) ([]tl.Declaration, error) {
-	text := string(source)
+	return ParseString(string(source))
+}
+
+func ParseString(text string) ([]tl.Declaration, error) {
 	function := false
-	result := make([]tl.Declaration, 0, min(4096, strings.Count(text, ";\n")+1))
+	estDecls := min(4096, strings.Count(text, ";\n")+1)
+	result := make([]tl.Declaration, 0, estDecls)
+	fieldSlab := make([]tl.Field, 0, estDecls*4)
 	for lineNumber := 1; text != ""; lineNumber++ {
 		var line string
 		line, text, _ = strings.Cut(text, "\n")
-		line = strings.TrimSpace(line)
+		line = trimSpaceASCII(line)
 		if strings.HasPrefix(line, "//") {
 			continue
 		}
-		line, _, _ = strings.Cut(line, "//")
-		line = strings.TrimSpace(line)
+		if comment := strings.Index(line, "//"); comment >= 0 {
+			line = trimSpaceASCII(line[:comment])
+		}
 		if line == "" {
 			continue
 		}
@@ -37,17 +43,20 @@ func Parse(source []byte) ([]tl.Declaration, error) {
 			function = false
 			continue
 		}
-		if !strings.HasSuffix(line, ";") || !strings.Contains(line, "=") {
+		if line[len(line)-1] != ';' {
 			continue
 		}
-		head := line
-		if space := strings.IndexFunc(line, unicode.IsSpace); space >= 0 {
-			head = line[:space]
-		}
-		if !strings.Contains(head, "#") {
+		eq := strings.IndexByte(line, '=')
+		if eq < 0 {
 			continue
 		}
-		declaration, err := parseLine(strings.TrimSuffix(line, ";"), function)
+		head := firstToken(line[:eq])
+		if strings.IndexByte(head, '#') < 0 {
+			continue
+		}
+		var declaration tl.Declaration
+		var err error
+		declaration, fieldSlab, err = parseLine(line[:len(line)-1], eq, function, fieldSlab)
 		if err != nil {
 			return nil, fmt.Errorf("%w at line %d", err, lineNumber)
 		}
@@ -57,6 +66,63 @@ func Parse(source []byte) ([]tl.Declaration, error) {
 		return nil, ErrParse
 	}
 	return deduplicate(result), nil
+}
+
+func isASCIIOrUnicodeSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\v' || b == '\f'
+}
+
+func trimSpaceASCII(s string) string {
+	start := 0
+	for start < len(s) && isASCIIOrUnicodeSpace(s[start]) {
+		start++
+	}
+	end := len(s)
+	for end > start && isASCIIOrUnicodeSpace(s[end-1]) {
+		end--
+	}
+	s = s[start:end]
+	if len(s) > 0 && (s[0] >= 0x80 || s[len(s)-1] >= 0x80) {
+		return strings.TrimSpace(s)
+	}
+	return s
+}
+
+func firstToken(s string) string {
+	for i := 0; i < len(s); i++ {
+		if isASCIIOrUnicodeSpace(s[i]) {
+			return s[:i]
+		}
+		if s[i] >= 0x80 {
+			if space := strings.IndexFunc(s, unicode.IsSpace); space >= 0 {
+				return s[:space]
+			}
+			return s
+		}
+	}
+	return s
+}
+
+func nextToken(s string, pos int) (string, int) {
+	for pos < len(s) && isASCIIOrUnicodeSpace(s[pos]) {
+		pos++
+	}
+	if pos >= len(s) {
+		return "", pos
+	}
+	start := pos
+	for pos < len(s) && !isASCIIOrUnicodeSpace(s[pos]) {
+		if s[pos] >= 0x80 {
+			// Fallback for non-ASCII whitespace inside line.
+			rest := s[start:]
+			if idx := strings.IndexFunc(rest, unicode.IsSpace); idx >= 0 {
+				return rest[:idx], start + idx
+			}
+			return rest, len(s)
+		}
+		pos++
+	}
+	return s[start:pos], pos
 }
 
 func deduplicate(input []tl.Declaration) []tl.Declaration {
@@ -81,57 +147,60 @@ func deduplicate(input []tl.Declaration) []tl.Declaration {
 	return result
 }
 
-func parseLine(line string, function bool) (tl.Declaration, error) {
+func parseLine(line string, eq int, function bool, fieldSlab []tl.Field) (tl.Declaration, []tl.Field, error) {
 	var result tl.Declaration
-	lhs, rhs, ok := strings.Cut(line, "=")
-	if !ok {
-		return result, ErrParse
+	lhs := line[:eq]
+	resultName := trimSpaceASCII(line[eq+1:])
+	first, pos := nextToken(lhs, 0)
+	if first == "" || resultName == "" {
+		return result, fieldSlab, ErrParse
 	}
-	left := strings.Fields(lhs)
-	resultName := strings.TrimSpace(rhs)
-	if len(left) == 0 || resultName == "" {
-		return result, ErrParse
-	}
-	name, id, ok := strings.Cut(left[0], "#")
+	name, id, ok := strings.Cut(first, "#")
 	if !ok || name == "" || len(id) == 0 || len(id) > 8 {
-		return result, ErrParse
+		return result, fieldSlab, ErrParse
 	}
 	constructor, err := strconv.ParseUint(id, 16, 32)
 	if err != nil {
-		return result, ErrParse
+		return result, fieldSlab, ErrParse
 	}
 	result.Name = name
 	result.Constructor = uint32(constructor)
 	result.Result = resultName
 	result.Function = function
-	for _, token := range left[1:] {
-		if strings.HasPrefix(token, "{") && strings.HasSuffix(token, "}") {
+	fieldStart := len(fieldSlab)
+	for {
+		var token string
+		token, pos = nextToken(lhs, pos)
+		if token == "" {
+			break
+		}
+		if token[0] == '{' && token[len(token)-1] == '}' {
 			continue
 		}
 		if token == "#" || token == "[" || token == "]" || token == "t" {
 			continue
 		}
-		name, typ, ok := strings.Cut(token, ":")
-		if !ok || name == "" || typ == "" {
-			return tl.Declaration{}, ErrParse
+		fname, typ, ok := strings.Cut(token, ":")
+		if !ok || fname == "" || typ == "" {
+			return tl.Declaration{}, fieldSlab[:fieldStart], ErrParse
 		}
-		field := tl.Field{Name: name, Type: typ, Flag: -1}
-		if result.Fields == nil {
-			result.Fields = make([]tl.Field, 0, min(64, len(left)-1))
-		}
+		field := tl.Field{Name: fname, Type: typ, Flag: -1}
 		if offset := strings.IndexByte(field.Type, '?'); offset > 0 {
 			prefix := field.Type[:offset]
 			word, bit, ok := strings.Cut(prefix, ".")
 			if !ok || word == "" {
-				return tl.Declaration{}, ErrParse
+				return tl.Declaration{}, fieldSlab[:fieldStart], ErrParse
 			}
 			flag, err := strconv.Atoi(bit)
 			if err != nil || flag < 0 || flag > 31 {
-				return tl.Declaration{}, ErrParse
+				return tl.Declaration{}, fieldSlab[:fieldStart], ErrParse
 			}
 			field.Flag = flag
 		}
-		result.Fields = append(result.Fields, field)
+		fieldSlab = append(fieldSlab, field)
 	}
-	return result, nil
+	if len(fieldSlab) > fieldStart {
+		result.Fields = fieldSlab[fieldStart:len(fieldSlab):len(fieldSlab)]
+	}
+	return result, fieldSlab, nil
 }

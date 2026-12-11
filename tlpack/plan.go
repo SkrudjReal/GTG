@@ -26,25 +26,30 @@ const (
 )
 
 type op struct {
-	name     string
-	typeExpr string
-	item     *op
-	slot     int
-	flagNext int // Next optional field controlled by this word; zero ends the chain.
-	planIdx  int32
-	kind     opKind
-	bit      uint8
+	name           string
+	typeExpr       string
+	item           *op
+	slot           int
+	flagNext       int // Next optional field controlled by this word; zero ends the chain.
+	planIdx        int32
+	kind           opKind
+	bit            uint8
+	acceptAnyBoxed bool
 }
 
 type Plan struct {
-	Name        string
-	Constructor uint32
-	Result      string
-	Function    bool
-	index       int32
-	ops         []op
-	names       map[string]int
-	groups      map[int][]int
+	Name             string
+	Constructor      uint32
+	Result           string
+	Function         bool
+	index            int32
+	singleFlagOrd    int8    // >= 0 when plan has <=64 ops and exactly 1 opFlags word
+	optionalMask     uint64  // bitmask of ops with slot >= 0 (when len(ops) <= 64)
+	zeroFlagOps      []uint8 // ordered required ops (slot < 0) when singleFlagOrd >= 0
+	zeroFlagOpsAfter []uint8 // ordered required ops strictly after singleFlagOrd
+	ops              []op
+	names            map[string]int
+	groups           map[int][]int
 }
 
 func (p *Plan) Len() int { return len(p.ops) }
@@ -54,24 +59,34 @@ func (p *Plan) FieldIndex(name string) (int, bool) {
 	return index, ok
 }
 
-func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
+func compileFields(reg *Registry, plan *Plan, fields []tl.Field, opSlab []op) ([]op, error) {
+	plan.singleFlagOrd = -1
 	if len(fields) > 0 {
 		plan.names = make(map[string]int, len(fields))
-		plan.ops = make([]op, 0, len(fields))
+		if len(opSlab) >= len(fields) {
+			plan.ops = opSlab[:0:len(fields)]
+			opSlab = opSlab[len(fields):]
+		} else {
+			plan.ops = make([]op, 0, len(fields))
+		}
 	}
 	flagOrds := make(map[string]int, 2)
+	flagCount := 0
+	lastFlagOrd := -1
 	for _, field := range fields {
 		if _, duplicate := plan.names[field.Name]; duplicate || field.Name == "" || field.Flag < -1 || field.Flag > 31 {
-			return ErrSchema
+			return opSlab, ErrSchema
 		}
 		if field.Type == "#" {
 			if field.Flag != -1 {
-				return ErrSchema
+				return opSlab, ErrSchema
 			}
 			ord := len(plan.ops)
 			plan.ops = append(plan.ops, op{kind: opFlags, name: field.Name, slot: -1})
 			plan.names[field.Name] = ord
 			flagOrds[field.Name] = ord
+			flagCount++
+			lastFlagOrd = ord
 			continue
 		}
 		next := op{name: field.Name}
@@ -79,38 +94,39 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
 		if field.Flag >= 0 {
 			offset := strings.IndexByte(typeExpr, '?')
 			if offset <= 0 {
-				return ErrSchema
+				return opSlab, ErrSchema
 			}
 			prefix := typeExpr[:offset]
 			dot := strings.IndexByte(prefix, '.')
 			if dot <= 0 {
-				return ErrSchema
+				return opSlab, ErrSchema
 			}
 			slot, ok := flagOrds[prefix[:dot]]
 			if !ok {
-				return ErrSchema
+				return opSlab, ErrSchema
 			}
 			bit, err := strconv.Atoi(prefix[dot+1:])
 			if err != nil || bit != field.Flag {
-				return ErrSchema
+				return opSlab, ErrSchema
 			}
 			next.slot = slot
 			next.bit = uint8(field.Flag)
 			typeExpr = typeExpr[offset+1:]
 		} else {
 			if strings.ContainsRune(typeExpr, '?') {
-				return ErrSchema
+				return opSlab, ErrSchema
 			}
 			next.slot = -1
 		}
 		built, err := parseTypeOp(reg, typeExpr)
 		if err != nil {
-			return err
+			return opSlab, err
 		}
 		next.kind = built.kind
 		next.item = built.item
 		next.planIdx = built.planIdx
 		next.typeExpr = built.typeExpr
+		next.acceptAnyBoxed = built.acceptAnyBoxed
 		ord := len(plan.ops)
 		if next.slot >= 0 {
 			next.flagNext = plan.ops[next.slot].flagNext
@@ -126,7 +142,30 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field) error {
 			plan.groups[key] = append(plan.groups[key], ord)
 		}
 	}
-	return nil
+	if flagCount == 1 && len(plan.ops) <= 64 {
+		plan.singleFlagOrd = int8(lastFlagOrd)
+		var optMask uint64
+		req := make([]uint8, 0, len(plan.ops))
+		var afterIdx int
+		for ord := range plan.ops {
+			if plan.ops[ord].slot >= 0 {
+				optMask |= 1 << uint(ord)
+			} else {
+				req = append(req, uint8(ord))
+				if ord == lastFlagOrd {
+					afterIdx = len(req)
+				}
+			}
+		}
+		if optMask != 0 {
+			plan.optionalMask = optMask
+			plan.zeroFlagOps = req
+			plan.zeroFlagOpsAfter = req[afterIdx:]
+		} else {
+			plan.singleFlagOrd = -1
+		}
+	}
+	return opSlab, nil
 }
 
 func parseTypeOp(reg *Registry, typeExpr string) (op, error) {
@@ -135,6 +174,7 @@ func parseTypeOp(reg *Registry, typeExpr string) (op, error) {
 		return op{}, err
 	}
 	built.typeExpr = typeExpr
+	built.acceptAnyBoxed = strings.HasPrefix(typeExpr, "!") || typeExpr == "Object" || typeExpr == "X"
 	return built, nil
 }
 
@@ -199,10 +239,7 @@ func parseTypeCore(reg *Registry, typeExpr string) (op, error) {
 }
 
 func (item *op) acceptsBoxed(plan *Plan) bool {
-	if strings.HasPrefix(item.typeExpr, "!") {
-		return true // Generic query binding is checked when building/resolving the method.
-	}
-	return item.typeExpr == "Object" || item.typeExpr == "X" || !plan.Function && plan.Result == item.typeExpr
+	return item.acceptAnyBoxed || (!plan.Function && plan.Result == item.typeExpr)
 }
 
 // A shared bit must agree for every member, including flag-only true fields.

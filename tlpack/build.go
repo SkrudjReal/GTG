@@ -57,7 +57,7 @@ func (r *Registry) Build(name string, fields map[string]Value) (*Object, error) 
 		if err := validateOpValue(next, value); err != nil {
 			return nil, fmt.Errorf("%w: %s.%s: %v", ErrCodec, name, next.name, err)
 		}
-		obj.values[ord] = value
+		obj.setSlot(ord, value)
 	}
 	if err := validateFlagGroups(obj); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrCodec, name, err)
@@ -123,31 +123,40 @@ func validateOpValue(item *op, value Value) error {
 		if value.kind == KindUnknown {
 			return nil
 		}
-		if value.kind != KindObject || value.obj == nil || value.obj.plan == nil {
+		if value.kind != KindObject {
+			return fmt.Errorf("want %s object", item.typeExpr)
+		}
+		obj := value.rawObj()
+		if obj == nil || obj.plan == nil {
 			return fmt.Errorf("want %s object", item.typeExpr)
 		}
 		if strings.HasPrefix(item.typeExpr, "!") {
-			if !value.obj.plan.Function {
-				return fmt.Errorf("%q is not a function for generic %s", value.obj.plan.Name, item.typeExpr)
+			if !obj.plan.Function {
+				return fmt.Errorf("%q is not a function for generic %s", obj.plan.Name, item.typeExpr)
 			}
 		} else if item.typeExpr != "Object" && item.typeExpr != "X" {
-			if value.obj.plan.Function || value.obj.plan.Result != item.typeExpr {
-				return fmt.Errorf("object %q produces %s, want %s", value.obj.plan.Name, value.obj.plan.Result, item.typeExpr)
+			if obj.plan.Function || obj.plan.Result != item.typeExpr {
+				return fmt.Errorf("object %q produces %s, want %s", obj.plan.Name, obj.plan.Result, item.typeExpr)
 			}
 		}
 	case opBare:
-		if value.kind != KindObject || value.obj == nil || value.obj.plan == nil || value.obj.plan.index != item.planIdx {
+		if value.kind != KindObject {
+			return fmt.Errorf("want bare %s object", item.typeExpr)
+		}
+		obj := value.rawObj()
+		if obj == nil || obj.plan == nil || obj.plan.index != item.planIdx {
 			return fmt.Errorf("want bare %s object", item.typeExpr)
 		}
 	case opVector, opBareVector:
 		if value.kind != KindList {
 			return fmt.Errorf("want list")
 		}
-		if len(value.list) > DefaultLimits().MaxVector {
+		items := value.rawList()
+		if len(items) > DefaultLimits().MaxVector {
 			return ErrLimit
 		}
-		for i := range value.list {
-			if err := validateOpValue(item.item, value.list[i]); err != nil {
+		for i := range items {
+			if err := validateOpValue(item.item, items[i]); err != nil {
 				return fmt.Errorf("item %d: %w", i, err)
 			}
 		}
@@ -218,13 +227,14 @@ func (b *anyBuilder) checkValueCycle(v Value, depth int) error {
 	}
 	switch v.kind {
 	case KindObject:
-		return b.checkObjectCycle(v.obj, depth)
+		return b.checkObjectCycle(v.rawObj(), depth)
 	case KindList:
-		if len(v.list) > b.limits.MaxVector {
+		items := v.rawList()
+		if len(items) > b.limits.MaxVector {
 			return ErrLimit
 		}
-		for i := range v.list {
-			if err := b.checkValueCycle(v.list[i], depth+1); err != nil {
+		for i := range items {
+			if err := b.checkValueCycle(items[i], depth+1); err != nil {
 				return err
 			}
 		}
@@ -273,13 +283,13 @@ func (b *anyBuilder) buildPlan(plan *Plan, params map[string]any, depth int) (*O
 			switch v := raw.(type) {
 			case bool:
 				if v {
-					obj.values[ord] = VTrue()
+					obj.setSlot(ord, VTrue())
 				}
 				continue
 			case Value:
 				if flag, ok := v.True(); ok {
 					if flag {
-						obj.values[ord] = VTrue()
+						obj.setSlot(ord, VTrue())
 					}
 					continue
 				}
@@ -292,7 +302,7 @@ func (b *anyBuilder) buildPlan(plan *Plan, params map[string]any, depth int) (*O
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s.%s: %w", ErrCodec, plan.Name, next.name, err)
 		}
-		obj.values[ord] = value
+		obj.setSlot(ord, value)
 	}
 	if err := validateFlagGroups(obj); err != nil {
 		return nil, fmt.Errorf("%w: %s: %v", ErrCodec, plan.Name, err)

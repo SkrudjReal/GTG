@@ -10,9 +10,15 @@ import (
 	"github.com/i-execute/GTG/tl"
 )
 
+type ctorSlot struct {
+	id   uint32
+	plan *Plan
+}
+
 type Registry struct {
 	plans      []*Plan
-	byCtor     map[uint32]*Plan
+	ctorTable  []ctorSlot
+	ctorMask   uint32
 	byName     map[string]*Plan
 	resultSolo map[string]int32
 	checksum   uint32
@@ -53,8 +59,15 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 		}
 		decls = kept
 	}
+	totalOps := 0
+	for i := range decls {
+		totalOps += len(decls[i].Fields)
+	}
+	opSlab := make([]op, totalOps)
+	var err error
 	for index := range reg.plans {
-		if err := compileFields(reg, reg.plans[index], decls[index].Fields); err != nil {
+		opSlab, err = compileFields(reg, reg.plans[index], decls[index].Fields, opSlab)
+		if err != nil {
 			return nil, err
 		}
 		if reg.plans[index].Function {
@@ -68,11 +81,18 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 }
 
 func buildRegistry(decls []tl.Declaration) *Registry {
+	tableCap := 16
+	for tableCap < len(decls)*2 {
+		tableCap <<= 1
+	}
+	mask := uint32(tableCap - 1)
+	planSlab := make([]Plan, len(decls))
 	reg := &Registry{
-		plans:      make([]*Plan, 0, len(decls)),
-		byCtor:     make(map[uint32]*Plan, len(decls)),
+		plans:      make([]*Plan, len(decls)),
+		ctorTable:  make([]ctorSlot, tableCap),
+		ctorMask:   mask,
 		byName:     make(map[string]*Plan, len(decls)),
-		resultSolo: make(map[string]int32),
+		resultSolo: make(map[string]int32, len(decls)/2),
 	}
 	for index, decl := range decls {
 		if decl.Name == "" || decl.Result == "" {
@@ -81,21 +101,28 @@ func buildRegistry(decls []tl.Declaration) *Registry {
 		if _, exists := reg.byName[decl.Name]; exists {
 			return nil
 		}
-		if _, exists := reg.byCtor[decl.Constructor]; exists {
-			return nil
-		}
-		plan := &Plan{
-			Name:        decl.Name,
-			Constructor: decl.Constructor,
-			Result:      decl.Result,
-			Function:    decl.Function,
-		}
+		plan := &planSlab[index]
+		plan.Name = decl.Name
+		plan.Constructor = decl.Constructor
+		plan.Result = decl.Result
+		plan.Function = decl.Function
 		plan.index = int32(index)
-		reg.plans = append(reg.plans, plan)
+		slot := (decl.Constructor * 0x9e3779b1) & mask
+		for {
+			cur := reg.ctorTable[slot]
+			if cur.plan == nil {
+				reg.ctorTable[slot] = ctorSlot{id: decl.Constructor, plan: plan}
+				break
+			}
+			if cur.id == decl.Constructor {
+				return nil
+			}
+			slot = (slot + 1) & mask
+		}
+		reg.plans[index] = plan
 		reg.byName[decl.Name] = plan
-		reg.byCtor[decl.Constructor] = plan
 	}
-	for _, decl := range decls {
+	for index, decl := range decls {
 		if decl.Function {
 			continue
 		}
@@ -103,7 +130,7 @@ func buildRegistry(decls []tl.Declaration) *Registry {
 			reg.resultSolo[decl.Result] = -1
 			continue
 		}
-		reg.resultSolo[decl.Result] = reg.byName[decl.Name].index
+		reg.resultSolo[decl.Result] = int32(index)
 	}
 	return reg
 }
@@ -164,11 +191,21 @@ func (r *Registry) Len() int {
 }
 
 func (r *Registry) Plan(constructor uint32) (*Plan, bool) {
-	if r == nil {
+	if r == nil || len(r.ctorTable) == 0 {
 		return nil, false
 	}
-	plan, ok := r.byCtor[constructor]
-	return plan, ok
+	mask := r.ctorMask
+	slot := (constructor * 0x9e3779b1) & mask
+	for {
+		cur := r.ctorTable[slot]
+		if cur.plan == nil {
+			return nil, false
+		}
+		if cur.id == constructor {
+			return cur.plan, true
+		}
+		slot = (slot + 1) & mask
+	}
 }
 
 func (r *Registry) PlanByName(name string) (*Plan, bool) {
@@ -187,12 +224,40 @@ func (r *Registry) Checksum() uint32 {
 }
 
 func checksum(plans []*Plan) uint32 {
-	lines := make([]string, 0, len(plans))
-	for _, plan := range plans {
-		lines = append(lines, plan.Name+"#"+strconv.FormatUint(uint64(plan.Constructor), 16)+"="+plan.Result)
+	order := make([]int, len(plans))
+	for i := range order {
+		order[i] = i
 	}
-	sort.Strings(lines)
-	return crc32.ChecksumIEEE([]byte(strings.Join(lines, "\n")))
+	// Preserve exact lexicographical order of "Name#hex=Result".
+	var hexA, hexB [16]byte
+	sort.Slice(order, func(i, j int) bool {
+		a, b := plans[order[i]], plans[order[j]]
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		ha := strconv.AppendUint(hexA[:0], uint64(a.Constructor), 16)
+		hb := strconv.AppendUint(hexB[:0], uint64(b.Constructor), 16)
+		if string(ha) != string(hb) {
+			return string(ha) < string(hb)
+		}
+		return a.Result < b.Result
+	})
+	h := crc32.NewIEEE()
+	var buf [128]byte
+	for idx, pos := range order {
+		p := plans[pos]
+		line := buf[:0]
+		if idx > 0 {
+			line = append(line, '\n')
+		}
+		line = append(line, p.Name...)
+		line = append(line, '#')
+		line = strconv.AppendUint(line, uint64(p.Constructor), 16)
+		line = append(line, '=')
+		line = append(line, p.Result...)
+		_, _ = h.Write(line)
+	}
+	return h.Sum32()
 }
 
 var global atomic.Pointer[Registry]

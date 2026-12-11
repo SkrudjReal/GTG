@@ -5,6 +5,12 @@ import (
 	"math"
 )
 
+const (
+	defaultMaxInput  = 32 << 20
+	defaultMaxVector = 1 << 20
+	defaultMaxDepth  = 64
+)
+
 func Encode(obj *Object) ([]byte, error) {
 	return EncodeTo(nil, obj)
 }
@@ -61,7 +67,7 @@ type encoder struct {
 // Once a reservation exceeds capacity, count the remaining bytes without
 // writing. size is relative to the constructor, even after an odd-size prefix.
 func (e *encoder) reserve(n int) []byte {
-	if e.err != nil || n > DefaultLimits().MaxInput-e.size {
+	if e.err != nil || n > defaultMaxInput-e.size {
 		e.err = ErrLimit
 		return nil
 	}
@@ -127,41 +133,69 @@ func (e *encoder) fields(obj *Object) error {
 	if e.err != nil {
 		return e.err
 	}
-	if e.depth >= DefaultLimits().MaxDepth {
+	if e.depth >= defaultMaxDepth {
 		return ErrLimit
 	}
 	if !e.objects.push(obj) {
 		return ErrLimit
 	}
-	defer e.objects.pop(obj)
 	e.depth++
-	defer func() { e.depth-- }()
 	plan := obj.plan
+	var err error
+	if plan.singleFlagOrd >= 0 && obj.dirty != 0 && (obj.dirty&plan.optionalMask) == 0 {
+		// Fast path: no optional fields were set, so flags == 0 and all conditional ops are skipped.
+		for _, ord8 := range plan.zeroFlagOps {
+			ord := int(ord8)
+			next := &plan.ops[ord]
+			switch next.kind {
+			case opFlags:
+				e.u32(0)
+				continue
+			case opTrue:
+				if obj.values[ord].kind != KindTrue {
+					err = ErrCodec
+					goto done
+				}
+				continue
+			}
+			if err = e.value(next, obj.values[ord]); err != nil {
+				goto done
+			}
+		}
+		err = e.err
+		goto done
+	}
 	for ord := range plan.ops {
 		next := &plan.ops[ord]
 		switch next.kind {
 		case opFlags:
 			word, ok := obj.flagWord(ord)
 			if !ok {
-				return ErrCodec
+				err = ErrCodec
+				goto done
 			}
 			e.u32(word)
 			continue
 		case opTrue:
 			value := obj.values[ord]
 			if value.kind != KindInvalid && value.kind != KindTrue || next.slot < 0 && value.kind != KindTrue {
-				return ErrCodec
+				err = ErrCodec
+				goto done
 			}
 			continue
 		}
 		if next.slot >= 0 && obj.values[ord].kind == KindInvalid {
 			continue
 		}
-		if err := e.value(next, obj.values[ord]); err != nil {
-			return err
+		if err = e.value(next, obj.values[ord]); err != nil {
+			goto done
 		}
 	}
-	return e.err
+	err = e.err
+done:
+	e.depth--
+	e.objects.pop(obj)
+	return err
 }
 
 func (e *encoder) value(item *op, value Value) error {
@@ -218,46 +252,52 @@ func (e *encoder) value(item *op, value Value) error {
 		return nil
 	case opBoxed:
 		if value.kind == KindUnknown {
-			raw := value.b
-			e.fixed(raw)
+			e.fixed(value.rawBytes())
 			return nil
 		}
 		if value.kind != KindObject {
 			return ErrCodec
 		}
-		if value.obj == nil || value.obj.plan == nil {
+		obj := value.rawObj()
+		if obj == nil || obj.plan == nil {
 			return ErrCodec
 		}
-		if !item.acceptsBoxed(value.obj.plan) {
+		if !item.acceptsBoxed(obj.plan) {
 			return ErrCodec
 		}
-		return e.object(value.obj)
+		return e.object(obj)
 	case opBare:
-		if value.kind != KindObject || value.obj == nil || value.obj.plan == nil {
+		if value.kind != KindObject {
 			return ErrCodec
 		}
-		if value.obj.plan.index != item.planIdx {
+		obj := value.rawObj()
+		if obj == nil || obj.plan == nil {
 			return ErrCodec
 		}
-		return e.fields(value.obj)
+		if obj.plan.index != item.planIdx {
+			return ErrCodec
+		}
+		return e.fields(obj)
 	case opVector, opBareVector:
 		if value.kind != KindList {
 			return ErrCodec
 		}
-		if len(value.list) > DefaultLimits().MaxVector || e.depth >= DefaultLimits().MaxDepth {
+		items := value.rawList()
+		if len(items) > defaultMaxVector || e.depth >= defaultMaxDepth {
 			return ErrLimit
 		}
 		e.depth++
-		defer func() { e.depth-- }()
 		if item.kind == opVector {
 			e.u32(vectorID)
 		}
-		e.u32(uint32(len(value.list)))
-		for index := range value.list {
-			if err := e.value(item.item, value.list[index]); err != nil {
+		e.u32(uint32(len(items)))
+		for index := range items {
+			if err := e.value(item.item, items[index]); err != nil {
+				e.depth--
 				return err
 			}
 		}
+		e.depth--
 		return e.err
 	}
 	return ErrCodec
