@@ -41,4 +41,5 @@ with open("schema/telegram.lock.json", "w", encoding="utf-8") as handle:
 PY
 cp "$first" schema/builtin_api.tl
 cp "$second" schema/builtin_mtproto.tl
+node scripts/pack-schema-bundle.mjs
 go test -p 1 ./tl ./tlpack ./schema ./views ./internal/tlparse ./cmd/tlgen

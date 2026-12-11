@@ -1,24 +1,29 @@
 package schema
 
 import (
+	"bytes"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"sync"
+
+	"github.com/andybalholm/brotli"
 
 	"github.com/i-execute/GTG/internal/tlparse"
 	"github.com/i-execute/GTG/tl"
 	"github.com/i-execute/GTG/tlpack"
 )
 
-//go:embed builtin_api.tl
+//go:embed builtin_bundle.dat
+var builtinBundle []byte
+
 var builtinAPITL string
 
-//go:embed builtin_mtproto.tl
 var builtinMTProtoTL string
 
-//go:embed builtin_wire.tl
 var builtinWireTL string
 
 var (
@@ -38,9 +43,71 @@ var (
 
 	builtinSHAOnce sync.Once
 	builtinSHA256  string
+
+	builtinUnpackOnce sync.Once
+	builtinUnpackErr  error
 )
 
+const builtinBundleSeed = 0x9e3779b9
+
+func unpackBuiltinBundle() {
+	builtinUnpackOnce.Do(func() {
+		builtinAPITL, builtinMTProtoTL, builtinWireTL, builtinUnpackErr = unpackBundle(builtinBundle)
+	})
+	if builtinUnpackErr != nil {
+		panic(builtinUnpackErr)
+	}
+}
+
+func unpackBundle(data []byte) (string, string, string, error) {
+	if len(data) < 12 || string(data[:8]) != "GTGBNDL1" {
+		return "", "", "", fmt.Errorf("%w: invalid builtin bundle", ErrValidate)
+	}
+	blobLen := binary.LittleEndian.Uint32(data[8:12])
+	if uint64(blobLen)+12 > uint64(len(data)) {
+		return "", "", "", fmt.Errorf("%w: truncated builtin bundle", ErrValidate)
+	}
+	state := uint32(builtinBundleSeed)
+	next := func() byte {
+		state ^= state << 13
+		state ^= state >> 17
+		state ^= state << 5
+		return byte(state)
+	}
+	blob := make([]byte, blobLen)
+	for i, b := range data[12 : 12+blobLen] {
+		blob[i] = b ^ next()
+	}
+	raw, err := io.ReadAll(brotli.NewReader(bytes.NewReader(blob)))
+	if err != nil {
+		return "", "", "", fmt.Errorf("%w: builtin bundle: %v", ErrValidate, err)
+	}
+	if len(raw) < 12 {
+		return "", "", "", fmt.Errorf("%w: short builtin bundle payload", ErrValidate)
+	}
+	lens := [3]uint32{
+		binary.LittleEndian.Uint32(raw[0:4]),
+		binary.LittleEndian.Uint32(raw[4:8]),
+		binary.LittleEndian.Uint32(raw[8:12]),
+	}
+	total := uint64(12)
+	for _, n := range lens {
+		total += uint64(n)
+	}
+	if total != uint64(len(raw)) {
+		return "", "", "", fmt.Errorf("%w: bad builtin bundle lengths", ErrValidate)
+	}
+	out := make([]string, 3)
+	off := 12
+	for i, n := range lens {
+		out[i] = string(raw[off : off+int(n)])
+		off += int(n)
+	}
+	return out[0], out[1], out[2], nil
+}
+
 func initBuiltinParse() {
+	unpackBuiltinBundle()
 	builtinParseOnce.Do(func() {
 		layer, err := layerFromTL([]byte(builtinAPITL))
 		if err != nil {
@@ -118,6 +185,7 @@ func BuiltinLayer() int {
 
 // BuiltinSHA256 returns the SHA-256 digest of the embedded schema inputs.
 func BuiltinSHA256() string {
+	unpackBuiltinBundle()
 	builtinSHAOnce.Do(func() {
 		h := sha256.New()
 		h.Write([]byte(builtinAPITL))
@@ -131,6 +199,7 @@ func BuiltinSHA256() string {
 // BuiltinWire returns the MTProto wire-level envelope declarations that are
 // commented out in upstream mtproto.tl files.
 func BuiltinWire() []tl.Declaration {
+	unpackBuiltinBundle()
 	decls, err := tlparse.ParseString(builtinWireTL)
 	if err != nil {
 		panic(err)
