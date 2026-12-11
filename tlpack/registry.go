@@ -1,8 +1,9 @@
 package tlpack
 
 import (
+	"bytes"
 	"hash/crc32"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -224,40 +225,32 @@ func (r *Registry) Checksum() uint32 {
 }
 
 func checksum(plans []*Plan) uint32 {
-	order := make([]int, len(plans))
-	for i := range order {
-		order[i] = i
+	// Sort the complete on-wire records. A name can be a prefix of another.
+	size := 0
+	for _, p := range plans {
+		size += len(p.Name) + len(p.Result) + 11 // newline, '#', 8 hex digits, '='
 	}
-	// Preserve exact lexicographical order of "Name#hex=Result".
-	var hexA, hexB [16]byte
-	sort.Slice(order, func(i, j int) bool {
-		a, b := plans[order[i]], plans[order[j]]
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		ha := strconv.AppendUint(hexA[:0], uint64(a.Constructor), 16)
-		hb := strconv.AppendUint(hexB[:0], uint64(b.Constructor), 16)
-		if string(ha) != string(hb) {
-			return string(ha) < string(hb)
-		}
-		return a.Result < b.Result
-	})
-	h := crc32.NewIEEE()
-	var buf [128]byte
-	for idx, pos := range order {
-		p := plans[pos]
-		line := buf[:0]
-		if idx > 0 {
-			line = append(line, '\n')
-		}
-		line = append(line, p.Name...)
-		line = append(line, '#')
-		line = strconv.AppendUint(line, uint64(p.Constructor), 16)
-		line = append(line, '=')
-		line = append(line, p.Result...)
-		_, _ = h.Write(line)
+	data := make([]byte, 0, size)
+	lines := make([][]byte, 0, len(plans))
+	for _, p := range plans {
+		start := len(data)
+		data = append(data, '\n')
+		data = append(data, p.Name...)
+		data = append(data, '#')
+		data = strconv.AppendUint(data, uint64(p.Constructor), 16)
+		data = append(data, '=')
+		data = append(data, p.Result...)
+		lines = append(lines, data[start:])
 	}
-	return h.Sum32()
+	slices.SortFunc(lines, bytes.Compare)
+	var sum uint32
+	for i, line := range lines {
+		if i == 0 {
+			line = line[1:]
+		}
+		sum = crc32.Update(sum, crc32.IEEETable, line)
+	}
+	return sum
 }
 
 var global atomic.Pointer[Registry]

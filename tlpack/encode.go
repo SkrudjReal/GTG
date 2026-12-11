@@ -12,7 +12,22 @@ const (
 )
 
 func Encode(obj *Object) ([]byte, error) {
-	return EncodeTo(nil, obj)
+	// Most method calls fit in a small stack buffer. Validate and emit their
+	// wire representation in one pass, then return an exactly sized result.
+	var small [192]byte
+	e := encoder{data: small[:0]}
+	if err := e.object(obj); err != nil {
+		clear(e.data)
+		return nil, err
+	}
+	if len(e.data) == e.size {
+		out := make([]byte, e.size)
+		copy(out, e.data)
+		clear(e.data)
+		return out, nil
+	}
+	clear(e.data)
+	return EncodeTo(make([]byte, 0, e.size), obj)
 }
 
 // EncodedSize validates obj and returns its boxed wire size without copying payloads.
@@ -61,14 +76,21 @@ type encoder struct {
 	size, depth int
 	measuring   bool
 	objects     objectPath
-	err         error
+	limited     bool
+}
+
+func (e *encoder) limitError() error {
+	if e.limited {
+		return ErrLimit
+	}
+	return nil
 }
 
 // Once a reservation exceeds capacity, count the remaining bytes without
 // writing. size is relative to the constructor, even after an odd-size prefix.
 func (e *encoder) reserve(n int) []byte {
-	if e.err != nil || n > defaultMaxInput-e.size {
-		e.err = ErrLimit
+	if e.limited || n > defaultMaxInput-e.size {
+		e.limited = true
 		return nil
 	}
 	e.size += n
@@ -100,7 +122,7 @@ func (e *encoder) fixed(v []byte) {
 func (e *encoder) bytes(v []byte) {
 	n := len(v)
 	if n > 0xffffff {
-		e.err = ErrLimit
+		e.limited = true
 		return
 	}
 	header := 1
@@ -130,8 +152,8 @@ func (e *encoder) object(obj *Object) error {
 }
 
 func (e *encoder) fields(obj *Object) error {
-	if e.err != nil {
-		return e.err
+	if e.limited {
+		return ErrLimit
 	}
 	if e.depth >= defaultMaxDepth {
 		return ErrLimit
@@ -162,7 +184,7 @@ func (e *encoder) fields(obj *Object) error {
 				goto done
 			}
 		}
-		err = e.err
+		err = e.limitError()
 		goto done
 	}
 	for ord := range plan.ops {
@@ -191,7 +213,7 @@ func (e *encoder) fields(obj *Object) error {
 			goto done
 		}
 	}
-	err = e.err
+	err = e.limitError()
 done:
 	e.depth--
 	e.objects.pop(obj)
@@ -199,8 +221,8 @@ done:
 }
 
 func (e *encoder) value(item *op, value Value) error {
-	if e.err != nil {
-		return e.err
+	if e.limited {
+		return ErrLimit
 	}
 	switch item.kind {
 	case opTrue:
@@ -298,7 +320,7 @@ func (e *encoder) value(item *op, value Value) error {
 			}
 		}
 		e.depth--
-		return e.err
+		return e.limitError()
 	}
 	return ErrCodec
 }

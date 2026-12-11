@@ -68,7 +68,7 @@ func (a *Arena) object(plan *Plan, size int) *Object {
 		return NewObject(plan)
 	}
 	if a.objN == len(a.objects) {
-		a.objects = append(a.objects, &Object{})
+		a.objects = append(a.objects, &Object{fieldMask: new(fieldMask)})
 	}
 	obj := a.objects[a.objN]
 	a.objN++
@@ -175,8 +175,9 @@ func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, aren
 	if !known {
 		return &UnknownError{ID: constructor, Path: []string{}, Raw: bounded(in.root)}
 	}
-	if cap(obj.values) < len(plan.ops) {
-		obj.values = make([]Value, len(plan.ops))
+	if obj.fieldMask == nil || len(obj.values) != len(plan.ops) {
+		// An alias can still hold the previous slice and its mask.
+		obj.initFields(plan, len(plan.ops))
 	} else {
 		if len(obj.values) <= 64 && obj.dirty != 0 && obj.dirty != ^uint64(0) {
 			for m := obj.dirty; m != 0; m &= m - 1 {
@@ -185,7 +186,6 @@ func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, aren
 		} else {
 			clear(obj.values)
 		}
-		obj.values = obj.values[:len(plan.ops)]
 	}
 	obj.dirty = 0
 	obj.plan = plan

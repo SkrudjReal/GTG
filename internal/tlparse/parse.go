@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/i-execute/GTG/tl"
 )
@@ -68,17 +69,17 @@ func ParseString(text string) ([]tl.Declaration, error) {
 	return deduplicate(result), nil
 }
 
-func isASCIIOrUnicodeSpace(b byte) bool {
+func isASCIISpace(b byte) bool {
 	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\v' || b == '\f'
 }
 
 func trimSpaceASCII(s string) string {
 	start := 0
-	for start < len(s) && isASCIIOrUnicodeSpace(s[start]) {
+	for start < len(s) && isASCIISpace(s[start]) {
 		start++
 	}
 	end := len(s)
-	for end > start && isASCIIOrUnicodeSpace(s[end-1]) {
+	for end > start && isASCIISpace(s[end-1]) {
 		end--
 	}
 	s = s[start:end]
@@ -90,7 +91,7 @@ func trimSpaceASCII(s string) string {
 
 func firstToken(s string) string {
 	for i := 0; i < len(s); i++ {
-		if isASCIIOrUnicodeSpace(s[i]) {
+		if isASCIISpace(s[i]) {
 			return s[:i]
 		}
 		if s[i] >= 0x80 {
@@ -104,14 +105,25 @@ func firstToken(s string) string {
 }
 
 func nextToken(s string, pos int) (string, int) {
-	for pos < len(s) && isASCIIOrUnicodeSpace(s[pos]) {
-		pos++
+	for pos < len(s) {
+		if isASCIISpace(s[pos]) {
+			pos++
+			continue
+		}
+		if s[pos] >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(s[pos:])
+			if unicode.IsSpace(r) {
+				pos += size
+				continue
+			}
+		}
+		break
 	}
 	if pos >= len(s) {
 		return "", pos
 	}
 	start := pos
-	for pos < len(s) && !isASCIIOrUnicodeSpace(s[pos]) {
+	for pos < len(s) && !isASCIISpace(s[pos]) {
 		if s[pos] >= 0x80 {
 			// Fallback for non-ASCII whitespace inside line.
 			rest := s[start:]

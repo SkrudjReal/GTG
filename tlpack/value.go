@@ -231,52 +231,59 @@ func (v Value) Copy() Value {
 type Object struct {
 	plan   *Plan
 	values []Value
-	dirty  uint64 // bitmask of written slots for <=64-field plans; ^uint64(0) for >64
+	*fieldMask
 }
 
-// Single-allocation backing containers for common object field counts.
+// Shallow Object copies share both their value slots and their occupancy mask.
+type fieldMask struct {
+	dirty uint64 // bitmask of written slots for <=64-field plans; ^uint64(0) for >64
+}
+
+// The mask and slots share a lifetime independent of the Object handle.
 type (
 	objSlab4 struct {
-		obj  Object
+		fieldMask
 		vals [4]Value
 	}
 	objSlab8 struct {
-		obj  Object
+		fieldMask
 		vals [8]Value
 	}
 	objSlab16 struct {
-		obj  Object
+		fieldMask
 		vals [16]Value
 	}
 	objSlab24 struct {
-		obj  Object
+		fieldMask
 		vals [24]Value
 	}
 )
 
 func NewObject(plan *Plan) *Object {
-	n := len(plan.ops)
+	o := new(Object)
+	o.initFields(plan, len(plan.ops))
+	return o
+}
+
+func (o *Object) initFields(plan *Plan, n int) {
+	o.plan = plan
 	switch {
 	case n == 0:
-		return &Object{plan: plan}
+		o.fieldMask, o.values = new(fieldMask), nil
 	case n <= 4:
-		s := &objSlab4{obj: Object{plan: plan}}
-		s.obj.values = s.vals[:n]
-		return &s.obj
+		s := new(objSlab4)
+		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
 	case n <= 8:
-		s := &objSlab8{obj: Object{plan: plan}}
-		s.obj.values = s.vals[:n]
-		return &s.obj
+		s := new(objSlab8)
+		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
 	case n <= 16:
-		s := &objSlab16{obj: Object{plan: plan}}
-		s.obj.values = s.vals[:n]
-		return &s.obj
+		s := new(objSlab16)
+		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
 	case n <= 24:
-		s := &objSlab24{obj: Object{plan: plan}}
-		s.obj.values = s.vals[:n]
-		return &s.obj
+		s := new(objSlab24)
+		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
 	default:
-		return &Object{plan: plan, values: make([]Value, n)}
+		o.fieldMask, o.values = new(fieldMask), make([]Value, n)
 	}
 }
 
@@ -400,9 +407,10 @@ func (o *Object) Copy() *Object {
 		return nil
 	}
 	if o.plan == nil {
-		out := &Object{values: make([]Value, len(o.values)), dirty: o.dirty}
+		out := new(Object)
+		out.initFields(nil, len(o.values))
 		for index := range o.values {
-			out.values[index] = o.values[index].Copy()
+			out.setSlot(index, o.values[index].Copy())
 		}
 		return out
 	}
