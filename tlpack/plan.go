@@ -43,6 +43,7 @@ type Plan struct {
 	Result           string
 	Function         bool
 	index            int32
+	longPair         bool
 	singleFlagOrd    int8    // >= 0 when plan has <=64 ops and exactly 1 opFlags word
 	optionalMask     uint64  // bitmask of ops with slot >= 0 (when len(ops) <= 64)
 	zeroFlagOps      []uint8 // ordered required ops (slot < 0) when singleFlagOrd >= 0
@@ -149,6 +150,7 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field, opSlab []op) ([
 			plan.names[field.Name] = ord
 		}
 	}
+	plan.longPair = len(plan.ops) == 2 && plan.ops[0].kind == opInt64 && plan.ops[1].kind == opInt64
 	if flagCount == 1 && len(plan.ops) <= 64 {
 		plan.singleFlagOrd = int8(lastFlagOrd)
 		var optMask uint64

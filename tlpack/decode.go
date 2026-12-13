@@ -301,6 +301,21 @@ func (d *decoder) decodeObject(plan *Plan) (*Object, error) {
 		obj = new(Object)
 		obj.initFields(plan, size)
 	}
+	// Two-long references are common in boxed peer and media objects.
+	// Only the schema determines this shape. Keep DecodeInto on its
+	// incremental path so partial writes on truncated input are unchanged.
+	if plan.longPair {
+		d.depth--
+		if d.remaining() < 16 {
+			return nil, ErrCodec
+		}
+		raw := d.data[d.pos : d.pos+16]
+		obj.values[0] = VInt64(int64(binary.LittleEndian.Uint64(raw)))
+		obj.values[1] = VInt64(int64(binary.LittleEndian.Uint64(raw[8:])))
+		obj.dirty = 3
+		d.pos += 16
+		return obj, nil
+	}
 	err := d.decodeFields(obj)
 	d.depth--
 	if err != nil {
