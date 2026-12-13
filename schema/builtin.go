@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/i-execute/GTG/internal/tlparse"
@@ -76,43 +77,44 @@ func initBuiltinRaw() {
 		xorBuiltinStream(masked, builtinBundle[:16])
 
 		zr := flate.NewReader(bytes.NewReader(masked))
-		plain, err := io.ReadAll(zr)
+		// The embedded TL text expands about fourfold. Keep the three
+		// immutable strings in one backing store, including on bundle updates.
+		var text strings.Builder
+		text.Grow(4 * len(masked))
+		_, err := io.Copy(&text, zr)
 		_ = zr.Close()
 		clear(masked)
 		if err != nil {
 			builtinRawErr = fmt.Errorf("%w: unpack embedded schema bundle: %v", ErrValidate, err)
 			return
 		}
+		plain := text.String()
 		readPart := func(off int) (string, int, bool) {
 			if off+4 > len(plain) {
 				return "", 0, false
 			}
-			n := int(binary.LittleEndian.Uint32(plain[off : off+4]))
+			n := int(binary.LittleEndian.Uint32([]byte(plain[off : off+4])))
 			off += 4
-			if n < 0 || off+n > len(plain) {
+			if n < 0 || n > len(plain)-off {
 				return "", 0, false
 			}
-			return string(plain[off : off+n]), off + n, true
+			return plain[off : off+n], off + n, true
 		}
 		api, off, ok := readPart(0)
 		if !ok {
-			clear(plain)
 			builtinRawErr = fmt.Errorf("%w: invalid embedded schema part 0", ErrValidate)
 			return
 		}
 		mt, off, ok := readPart(off)
 		if !ok {
-			clear(plain)
 			builtinRawErr = fmt.Errorf("%w: invalid embedded schema part 1", ErrValidate)
 			return
 		}
 		wire, off, ok := readPart(off)
 		if !ok || off != len(plain) {
-			clear(plain)
 			builtinRawErr = fmt.Errorf("%w: invalid embedded schema part 2", ErrValidate)
 			return
 		}
-		clear(plain)
 		builtinAPITL = api
 		builtinMTProtoTL = mt
 		builtinWireTL = wire
