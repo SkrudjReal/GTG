@@ -168,3 +168,5 @@ vault/fuzz_test.go
 vault/vault_test.go
 views/constructors_test.go
 views/views_test.go
+api/calls_secret_flow_test.go
+core/secret_chat_flow_test.go
