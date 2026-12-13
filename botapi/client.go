@@ -73,6 +73,8 @@ type Client struct {
 	value            config
 	baseURL          url.URL
 	methodPathPrefix string
+	sendMessagePath  string
+	getUpdatesPath   string
 	filePathPrefix   string
 	mu               sync.Mutex
 	lifetime         context.Context
@@ -115,6 +117,8 @@ func New(token string, options ...Option) (*Client, error) {
 		value:            value,
 		baseURL:          baseCopy,
 		methodPathPrefix: methodPrefix + "/",
+		sendMessagePath:  methodPrefix + "/sendMessage",
+		getUpdatesPath:   methodPrefix + "/getUpdates",
 		filePathPrefix:   filePrefix + "/",
 	}
 	client.lifetime, client.shutdown = context.WithCancel(context.Background())
@@ -301,7 +305,14 @@ func (*bytesBody) Close() error { return nil }
 func (x *Client) newPostRequest(ctx context.Context, method string, body []byte, contentType string) *http.Request {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "", nil)
 	*req.URL = x.baseURL
-	req.URL.Path = x.methodPathPrefix + method
+	switch method {
+	case "sendMessage":
+		req.URL.Path = x.sendMessagePath
+	case "getUpdates":
+		req.URL.Path = x.getUpdatesPath
+	default:
+		req.URL.Path = x.methodPathPrefix + method
+	}
 	req.Host = x.baseURL.Host
 	req.Header["Content-Type"] = []string{contentType}
 	if len(body) == 0 {
@@ -384,6 +395,27 @@ func renumberAttaches(value any, offset int) any {
 }
 
 func (x *Client) encode(params Params) ([]byte, string, error) {
+	// A plain text send needs one immutable allocation, including when
+	// the payload exceeds the small flat encoder's stack buffer.
+	if len(params) == 2 {
+		id, numeric := params["chat_id"].(int64)
+		text, plain := params["text"].(string)
+		if numeric && plain && int64(len(text)) <= x.value.maxUpload && isPlainJSONString(text) {
+			var digits [20]byte
+			number := strconv.AppendInt(digits[:0], id, 10)
+			const prefix, middle, suffix = `{"chat_id":`, `,"text":"`, `"}`
+			overhead := len(prefix) + len(number) + len(middle) + len(suffix)
+			if int64(len(text)) > x.value.maxUpload-int64(overhead) || len(text) > math.MaxInt-overhead {
+				return nil, "", ErrLimit
+			}
+			body := make([]byte, 0, overhead+len(text))
+			body = append(body, prefix...)
+			body = append(body, number...)
+			body = append(body, middle...)
+			body = append(body, text...)
+			return append(body, suffix...), "application/json", nil
+		}
+	}
 	if len(params) > 128 {
 		return nil, "", ErrLimit
 	}
