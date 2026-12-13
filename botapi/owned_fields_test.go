@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -176,5 +177,49 @@ func TestMessageEntityOwnershipAndFallback(t *testing.T) {
 	got := Message{Entities: &entities}
 	if err := (Result{Raw: []byte(`{"entities":[{"offset":1}]}`)}).Decode(&got); err != nil || got.Entities != &entities || entities[0] != (MessageEntity{Type: "pre", Offset: 1, Length: 8}) {
 		t.Fatal("entity merge", err)
+	}
+}
+
+func TestPopulatedMessageAliasing(t *testing.T) {
+	s := "old"
+	user := &User{ID: 5, FirstName: "kept"}
+	m := Message{Text: &s, Caption: &s, From: user, ViaBot: user, Chat: Chat{ID: 7, Title: &s}}
+	r := Result{Raw: []byte(`{"entities":[],"text":"new","from":{"id":9},"chat":{"type":"private"}}`)}
+	if err := r.Decode(&m); err != nil || m.Text != &s || *m.Caption != "new" || m.From != user || m.ViaBot.ID != 9 || user.FirstName != "kept" || m.Chat.ID != 7 || m.Chat.Title != &s {
+		t.Fatal("populated Message lost existing fields or pointer identity", err)
+	}
+	var chat Chat
+	chat.Title = &s
+	if err := (Result{Raw: []byte(`{"title":"updated"}`)}).Decode(&chat); err != nil || chat.Title != &s || s != "updated" {
+		t.Fatal("Chat pointer replaced", err)
+	}
+	user.Username = &s
+	if err := (Result{Raw: []byte(`{"username":"user"}`)}).Decode(user); err != nil || user.Username != &s || s != "user" {
+		t.Fatal("User pointer replaced", err)
+	}
+}
+
+type webhookBody struct{ buf []byte }
+
+func (b *webhookBody) Read(p []byte) (int, error) {
+	n := copy(p, `{"update_id":42}`)
+	b.buf = p[:n]
+	return n, io.EOF
+}
+func TestWebhookReleasesBodyBeforeHandler(t *testing.T) {
+	body := new(webhookBody)
+	handler, err := Webhook(func(_ context.Context, u Object) error {
+		if string(u["update_id"]) != "42" || len(body.buf) == 0 || !bytes.Equal(body.buf, make([]byte, len(body.buf))) {
+			t.Fatal("webhook retained input or lost update")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("POST", "/", body))
+	if w.Code != 204 {
+		t.Fatal(w.Code)
 	}
 }

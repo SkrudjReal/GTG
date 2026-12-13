@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -52,7 +53,7 @@ func TestMessagePeerFieldOwnership(t *testing.T) {
 		if m == nil || m.From == nil {
 			t.Fatal(raw)
 		}
-		if m.From.ID == 9 && (m.Chat.Username != nil || m.From.IsBot) {
+		if strings.Contains(raw, `"id":9,"id":2`) && (m.From.ID != 9 || m.Chat.Username != nil || m.From.IsBot) {
 			t.Fatal("duplicate peer field should keep first typed value")
 		}
 		clear(data)
