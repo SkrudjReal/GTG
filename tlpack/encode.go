@@ -1,6 +1,9 @@
 package tlpack
 
-import "encoding/binary"
+import (
+	"bytes"
+	"encoding/binary"
+)
 
 const (
 	defaultMaxInput  = 32 << 20
@@ -20,6 +23,15 @@ func Encode(obj *Object) ([]byte, error) {
 	if len(e.data) == e.size {
 		out := make([]byte, e.size)
 		copy(out, e.data)
+		clear(e.data)
+		return out, nil
+	}
+	if n := len(e.data) + 4 + len(e.tail); e.tail != nil && e.size == (n+3)&^3 {
+		// A final large byte field fits as a header, payload and 0..3 pad
+		// bytes. Join writes the owned wire directly, without a zero pass.
+		var pad [3]byte
+		prefix := binary.LittleEndian.AppendUint32(e.data, uint32(len(e.tail))<<8|254)
+		out := bytes.Join([][]byte{prefix, e.tail, pad[:e.size-n]}, nil)
 		clear(e.data)
 		return out, nil
 	}
@@ -70,6 +82,7 @@ func EncodeTo(dst []byte, obj *Object) ([]byte, error) {
 
 type encoder struct {
 	data        []byte
+	tail        []byte
 	size, depth int
 	measuring   bool
 	objects     objectPath
@@ -129,6 +142,9 @@ func (e *encoder) bytes(v []byte) {
 	padding := -(e.size + header + n) & 3
 	out := e.reserve(header + n + padding)
 	if out == nil {
+		if !e.limited && header == 4 && len(e.data)+header+n+padding == e.size && cap(e.data)-len(e.data) >= header {
+			e.tail = v
+		}
 		return
 	}
 	if header == 1 {
