@@ -172,3 +172,6 @@ api/calls_secret_flow_test.go
 core/secret_chat_flow_test.go
 client/netflow_bench_test.go
 client/refresh_default_test.go
+tlpack/compact_storage_test.go
+client/compiled_snapshot_test.go
+botapi/owned_fields_test.go
