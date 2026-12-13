@@ -296,14 +296,10 @@ func (x *Client) Download(ctx context.Context, filePath string) ([]byte, error) 
 	return body, nil
 }
 
-type bytesBody struct {
-	bytes.Reader
-}
-
-func (*bytesBody) Close() error { return nil }
-
 func (x *Client) newPostRequest(ctx context.Context, method string, body []byte, contentType string) *http.Request {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "", nil)
+	// A standard in-memory reader lets the HTTP/1 transport buffer headers
+	// and payload together. NewRequestWithContext also sets GetBody for retries.
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "", bytes.NewReader(body))
 	*req.URL = x.baseURL
 	switch method {
 	case "sendMessage":
@@ -315,20 +311,6 @@ func (x *Client) newPostRequest(ctx context.Context, method string, body []byte,
 	}
 	req.Host = x.baseURL.Host
 	req.Header["Content-Type"] = []string{contentType}
-	if len(body) == 0 {
-		req.Body = http.NoBody
-		req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
-	} else {
-		br := new(bytesBody)
-		br.Reset(body)
-		req.Body = br
-		req.ContentLength = int64(len(body))
-		req.GetBody = func() (io.ReadCloser, error) {
-			r := new(bytesBody)
-			r.Reset(body)
-			return r, nil
-		}
-	}
 	return req
 }
 
