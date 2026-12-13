@@ -98,7 +98,11 @@ runs them all.
 Architecture state, capability details and honest limits:
 [docs/architecture.md](docs/architecture.md). Threat model and security
 limits: [docs/security.md](docs/security.md). Benchmark methodology and
-measurements: [docs/benchmarks.md](docs/benchmarks.md).
+measurements live in the standalone repositories
+[GTG-bench](https://github.com/i-execute/GTG-bench) (AES-256-IGE lab and
+cross-language suite) and
+[gtg-benchmarks](https://github.com/i-execute/gtg-benchmarks)
+(cross-language Telegram client benchmarks).
 
 ## Documentation
 
@@ -110,7 +114,8 @@ measurements: [docs/benchmarks.md](docs/benchmarks.md).
 | [docs/crypto-agility.md](docs/crypto-agility.md) | KEM suite and agility |
 | [docs/migration.md](docs/migration.md) | migration notes |
 | [docs/schema.md](docs/schema.md) | dynamic schema and updates |
-| [docs/benchmarks.md](docs/benchmarks.md) | measurement methodology and numbers |
+| [GTG-bench](https://github.com/i-execute/GTG-bench) | standalone AES-256-IGE lab & benchmark reports |
+| [gtg-benchmarks](https://github.com/i-execute/gtg-benchmarks) | cross-language Telegram client benchmark suite |
 | [docs/known-issues.md](docs/known-issues.md) | known issues |
 | [docs/limitations.md](docs/limitations.md) | scope limits |
 

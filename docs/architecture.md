@@ -282,6 +282,8 @@ compilations.
    revoked server-side (PHONE_CODE_EXPIRED) — external blocker.
 2. Bot API uploads over 50 MB require MTProto (server-side Bot API limit).
 3. MTProxy transports (ee/dd/plain) are locally tested only.
-4. Fresh-object modes: the Rust reference driver is faster at TL-encoding
-   brand-new objects and at typed Bot API with 32 workers; GTG leads the
-   reuse, crypto and pipeline paths (see `docs/benchmarks.md`).
+4. Fresh-object modes: the Rust reference driver remains faster on large
+   512 KiB fresh TL packets and 32-worker typed Bot API throughput; GTG leads
+   short fresh TL (`messages.sendMessage`), reuse, crypto, HTTP p99 latency,
+   and pipeline paths (see [GTG-bench](https://github.com/i-execute/GTG-bench)
+   and [gtg-benchmarks](https://github.com/i-execute/gtg-benchmarks)).
