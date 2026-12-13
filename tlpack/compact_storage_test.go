@@ -2,6 +2,7 @@ package tlpack
 
 import (
 	"bytes"
+	"fmt"
 	"runtime"
 	"testing"
 )
@@ -113,6 +114,82 @@ func TestLargeFieldAndFollowingData(t *testing.T) {
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("%s %d: %v", name, n, err)
 			}
+		}
+	}
+}
+
+func TestCompactValueGCAndBorrowedSlices(t *testing.T) {
+	// Leave only interior pointers inside a list of Values live across GC.
+	makeList := func() Value {
+		buf := bytes.Repeat([]byte{9}, 4096)
+		return VList([]Value{
+			BorrowBytes(buf[500:513]), BorrowString(buf[1000:1013]),
+			VString(string(bytes.Repeat([]byte{'x'}, 500))),
+			VUnknown(Unknown{ID: 0xffffffff, Raw: buf[4000:4002]}),
+			VInt128([16]byte{15: 42}), VInt256([32]byte{31: 43}),
+		})
+	}
+	list := makeList()
+	runtime.GC()
+	vs, ok := list.List()
+	if !ok || len(vs) != 6 {
+		t.Fatal("lost list")
+	}
+	cp, _ := list.Copy().List()
+	raw, _ := vs[0].Bytes()
+	if !bytes.Equal(raw, bytes.Repeat([]byte{9}, 13)) || cap(raw) != len(raw) {
+		t.Fatalf("borrowed slice %x cap %d", raw, cap(raw))
+	}
+	clear(raw)
+	unk, _ := vs[3].Unknown()
+	clear(unk.Raw)
+	runtime.GC()
+	s, _ := vs[1].String()
+	text, _ := vs[2].String()
+	a, _ := vs[4].Int128()
+	b, _ := vs[5].Int256()
+	copied, _ := cp[0].Bytes()
+	u, _ := cp[3].Unknown()
+	if s != string(bytes.Repeat([]byte{9}, 13)) || text != string(bytes.Repeat([]byte{'x'}, 500)) || a[15] != 42 || b[31] != 43 || copied[0] != 9 || u.ID != 0xffffffff || u.Raw[0] != 9 || cp[0].Borrowed() || cp[1].Borrowed() {
+		t.Fatal("backing array or deep copy lost")
+	}
+	for _, data := range [][]byte{nil, {}, make([]byte, 0, 8)} {
+		out, ok := BorrowBytes(data).Bytes()
+		if !ok || len(out) != 0 || (out == nil) != (data == nil) {
+			t.Fatal("nil vs empty")
+		}
+	}
+}
+
+func TestSparseHighBitAndConstructorChange(t *testing.T) {
+	var decl bytes.Buffer
+	decl.WriteString("high#1 flags:#")
+	for i := 0; i < 62; i++ {
+		fmt.Fprintf(&decl, " a%d:flags.%d?int", i, i%31)
+	}
+	decl.WriteString(" name:string = High;\nempty#2 = Empty;\n")
+	r := compileText(t, decl.String())
+	wire := []byte{1, 0, 0, 0, 0, 0, 0, 0, 3, 'a', 'b', 'c'}
+	o, _, err := DecodeWith(r, wire, Limits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := *o
+	if err := DecodeIntoWith(r, o, []byte{2, 0, 0, 0}, Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if o.Len() != 0 || alias.Len() != 64 {
+		t.Fatal("constructor change affected alias")
+	}
+	for _, v := range []*Object{&alias, alias.Copy()} {
+		name, ok := v.ValueAt(63)
+		s, _ := name.String()
+		if !ok || s != "abc" {
+			t.Fatal("lost high slot")
+		}
+		got, err := Encode(v)
+		if err != nil || !bytes.Equal(wire, got) {
+			t.Fatalf("%x %v", got, err)
 		}
 	}
 }
