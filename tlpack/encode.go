@@ -36,7 +36,7 @@ func Encode(obj *Object) ([]byte, error) {
 		return out, nil
 	}
 	clear(e.data)
-	return EncodeTo(make([]byte, 0, e.size), obj)
+	return appendObject(make([]byte, 0, e.size), obj)
 }
 
 // EncodedSize validates obj and returns its boxed wire size without copying payloads.
@@ -56,6 +56,13 @@ func EncodeInto(buf []byte, obj *Object) ([]byte, error) {
 // not overlap any input fields. On error the prefix is preserved and any
 // partially written bytes are cleared.
 func EncodeTo(dst []byte, obj *Object) ([]byte, error) {
+	if dst == nil {
+		return Encode(obj)
+	}
+	return appendObject(dst, obj)
+}
+
+func appendObject(dst []byte, obj *Object) ([]byte, error) {
 	out := encoder{data: dst}
 	if err := out.object(obj); err != nil {
 		clear(out.data[len(dst):])
