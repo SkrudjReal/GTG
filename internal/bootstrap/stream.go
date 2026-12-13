@@ -135,7 +135,8 @@ func (s *Stream) enqueue(body []byte, content, wait bool) (*streamWrite, error) 
 	if len(body) < 4 || len(body)&3 != 0 || len(body) > 1<<20 {
 		return nil, ErrEncrypted
 	}
-	owned := append([]byte(nil), body...)
+	owned := borrowBytes(len(body))
+	copy(owned, body)
 	req := &streamWrite{body: owned, content: content}
 	if wait {
 		req.reply = make(chan streamReply, 1)
@@ -300,8 +301,11 @@ func (s *Stream) Ping(ctx context.Context, id uint64) error {
 }
 
 func (s *Stream) writeOne(req *streamWrite) error {
+	consumed := false
 	defer func() {
-		clear(req.body)
+		if !consumed {
+			releaseBytes(req.body)
+		}
 		req.body = nil
 	}()
 	// Drop cancelled queued requests before touching msg_id / seq_no so we
@@ -320,12 +324,13 @@ func (s *Stream) writeOne(req *streamWrite) error {
 
 	// Seal with the latest salt and clock offset right before writing to wire.
 	s.session.mu.Lock()
+	consumed = true
 	meta, packet, err := s.session.sealMessageMeta(req.body, req.content)
 	s.session.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	defer clear(packet)
+	defer releaseBytes(packet)
 
 	// Register waiter BEFORE writing packet so an immediate server reply can
 	// always find its pending channel. Once sealed, the packet MUST be written
@@ -390,7 +395,7 @@ func (s *Stream) writer() {
 		for {
 			select {
 			case req := <-s.writes:
-				clear(req.body)
+				releaseBytes(req.body)
 			default:
 				return
 			}

@@ -20,7 +20,7 @@ type streamMessage struct {
 
 func clearIncoming(messages []streamMessage) {
 	for _, m := range messages {
-		clear(m.body)
+		releaseBytes(m.body)
 	}
 }
 
@@ -67,7 +67,9 @@ func splitStreamBudget(body []byte, id uint64, seq uint32, depth int, remaining 
 			return nil, ErrReceiveLimit
 		}
 		*remaining -= len(body)
-		return []streamMessage{{body: append([]byte(nil), body...), id: id, content: seq&1 != 0}}, nil
+		copyBody := borrowBytes(len(body))
+		copy(copyBody, body)
+		return []streamMessage{{body: copyBody, id: id, content: seq&1 != 0}}, nil
 	}
 	if len(body) < 8 {
 		return nil, ErrEncrypted

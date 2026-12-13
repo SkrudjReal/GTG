@@ -119,20 +119,20 @@ func (x *Connection) WritePacketTracked(packet []byte) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		sealed := make([]byte, len(framed))
+		sealed := borrowBytes(len(framed))
 		if err := x.box.Encrypt(sealed, framed); err != nil {
-			clear(framed)
-			clear(sealed)
+			releaseBytes(framed)
+			releaseBytes(sealed)
 			return 0, ErrTransport
 		}
-		clear(framed)
+		releaseBytes(framed)
 		outbound := sealed
 		if x.records {
 			outbound = frameAppData(sealed)
-			clear(sealed)
+			releaseBytes(sealed)
 		}
 		n, err := writeAllCount(x.connection, outbound)
-		clear(outbound)
+		releaseBytes(outbound)
 		return n, err
 	}
 	switch x.transport {
@@ -213,18 +213,20 @@ func (x *Connection) writeAbridged(packet []byte) (int, error) {
 	return x.writeFrame(hdrLen, packet)
 }
 
-func padTransportPacket(packet []byte, pad int) ([]byte, error) {
+func padTransportPacket(packet []byte, pad int) ([]byte, bool, error) {
 	if pad <= 0 {
-		return packet, nil
+		return packet, false, nil
 	}
 	if pad > 3 {
-		return nil, ErrTransport
+		return nil, false, ErrTransport
 	}
-	padding := make([]byte, pad)
-	if _, err := io.ReadFull(rand.Reader, padding); err != nil {
-		return nil, err
+	body := borrowBytes(len(packet) + pad)
+	copy(body, packet)
+	if _, err := io.ReadFull(rand.Reader, body[len(packet):]); err != nil {
+		releaseBytes(body)
+		return nil, false, err
 	}
-	return append(append([]byte(nil), packet...), padding...), nil
+	return body, true, nil
 }
 
 func (x *Connection) writeIntermediate(packet []byte, padded bool) (int, error) {
@@ -232,9 +234,12 @@ func (x *Connection) writeIntermediate(packet []byte, padded bool) (int, error) 
 	if padded {
 		pad = int(time.Now().UnixNano() % 4)
 	}
-	body, err := padTransportPacket(packet, pad)
+	body, owned, err := padTransportPacket(packet, pad)
 	if err != nil {
 		return 0, err
+	}
+	if owned {
+		defer releaseBytes(body)
 	}
 	if len(body) == 0 || len(body) > 1<<20 {
 		return 0, ErrTransport
@@ -269,13 +274,13 @@ func (x *Connection) readAbridged() ([]byte, error) {
 	if words == 0 || words > 1<<18 {
 		return nil, ErrTransport
 	}
-	packet := make([]byte, words*4)
+	packet := borrowBytes(words * 4)
 	if _, err := io.ReadFull(x.src(), packet); err != nil {
-		clear(packet)
+		releaseBytes(packet)
 		return nil, err
 	}
 	if err := framedTransportError(packet, false); err != nil {
-		clear(packet)
+		releaseBytes(packet)
 		return nil, err
 	}
 	return packet, nil
@@ -294,18 +299,18 @@ func (x *Connection) readIntermediate() ([]byte, error) {
 	if length == 0 || length > 1<<20 {
 		return nil, ErrTransport
 	}
-	packet := make([]byte, length)
+	packet := borrowBytes(length)
 	if _, err := io.ReadFull(x.src(), packet); err != nil {
-		clear(packet)
+		releaseBytes(packet)
 		return nil, err
 	}
 	if err := framedTransportError(packet, x.transport == PaddedIntermediate); err != nil {
-		clear(packet)
+		releaseBytes(packet)
 		return nil, err
 	}
 	if pad := length % 4; pad > 0 {
 		if x.transport == Intermediate {
-			clear(packet)
+			releaseBytes(packet)
 			return nil, ErrTransport
 		}
 		clear(packet[length-pad:])

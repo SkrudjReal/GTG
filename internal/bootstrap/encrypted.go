@@ -218,12 +218,14 @@ func (x *EncryptedSession) Exchange(ctx context.Context, body []byte) (requestID
 			messages, err = nil, cause
 		}
 	}()
-	request := append([]byte(nil), body...)
-	defer clear(request)
+	request := borrowBytes(len(body))
+	copy(request, body)
+	defer releaseBytes(request)
 	requestID = 0
 	var lastServiceCode int32
 	for retry := 0; retry < maxServiceAttempts; retry++ {
-		work := append([]byte(nil), request...)
+		work := borrowBytes(len(request))
+		copy(work, request)
 		var err error
 		requestID, err = x.write(work, true)
 		if err != nil {
@@ -281,7 +283,7 @@ func (x *EncryptedSession) write(body []byte, contentRelated bool) (uint64, erro
 	if err != nil {
 		return 0, err
 	}
-	defer clear(packet)
+	defer releaseBytes(packet)
 	framedLen, err := x.connection.WritePacketTracked(packet)
 	if x.diag != nil {
 		entry := FrameDiag{
@@ -309,11 +311,12 @@ func (x *EncryptedSession) write(body []byte, contentRelated bool) (uint64, erro
 // streaming reader never waits for a mutex held by blocked network I/O.
 func (x *EncryptedSession) sealMessageMeta(body []byte, contentRelated bool) (sealedMeta, []byte, error) {
 	if len(body) < 4 || len(body)&3 != 0 || len(body) > 1<<20 {
+		releaseBytes(body)
 		return sealedMeta{}, nil, ErrEncrypted
 	}
 	ctor := binary.LittleEndian.Uint32(body[:4])
 	bodyLen := len(body)
-	payload := make([]byte, 32+bodyLen)
+	payload := borrowBytes(32 + bodyLen)
 	copy(payload[:8], x.salt[:])
 	copy(payload[8:16], x.sessionID[:])
 	messageID := x.messages.next(time.Now().Add(time.Duration(x.offset) * time.Second))
@@ -327,10 +330,10 @@ func (x *EncryptedSession) sealMessageMeta(body []byte, contentRelated bool) (se
 	binary.LittleEndian.PutUint32(payload[24:28], sequence)
 	binary.LittleEndian.PutUint32(payload[28:32], uint32(bodyLen))
 	copy(payload[32:], body)
-	clear(body)
+	releaseBytes(body)
 	packet, err := x.box.seal(payload, true)
 	plainLen := len(payload)
-	clear(payload)
+	releaseBytes(payload)
 	if err != nil {
 		return sealedMeta{}, nil, ErrEncrypted
 	}
@@ -404,7 +407,6 @@ func (x *EncryptedSession) ack(ids []uint64) error {
 	if body == nil {
 		return nil
 	}
-	defer clear(body)
 	_, err := x.write(body, false)
 	return err
 }
@@ -444,7 +446,9 @@ func unpackMessages(body []byte) [][]byte {
 		return messages
 	}
 	if len(body) < 8 || binary.LittleEndian.Uint32(body[:4]) != constructorMessageContainer {
-		return [][]byte{append([]byte(nil), body...)}
+		copyBody := borrowBytes(len(body))
+		copy(copyBody, body)
+		return [][]byte{copyBody}
 	}
 	count := int(binary.LittleEndian.Uint32(body[4:8]))
 	if count < 0 || count > 64 {
@@ -462,7 +466,9 @@ func unpackMessages(body []byte) [][]byte {
 			clearMessages(result)
 			return nil
 		}
-		result = append(result, append([]byte(nil), body[offset+16:offset+16+length]...))
+		copyBody := borrowBytes(len(body[offset+16 : offset+16+length]))
+		copy(copyBody, body[offset+16:offset+16+length])
+		result = append(result, copyBody)
 		offset += 16 + length
 	}
 	if offset != len(body) {
@@ -474,7 +480,7 @@ func unpackMessages(body []byte) [][]byte {
 
 func clearMessages(values [][]byte) {
 	for _, value := range values {
-		clear(value)
+		releaseBytes(value)
 	}
 }
 

@@ -124,10 +124,10 @@ type incomingFrame struct {
 func (x *EncryptedSession) decodeIncoming(packet []byte) (*incomingFrame, error) {
 	plain, err := x.box.open(packet, true)
 	if err != nil || len(plain) < 36 {
-		clear(plain)
+		releaseBytes(plain)
 		return nil, ErrEncrypted
 	}
-	defer clear(plain)
+	defer releaseBytes(plain)
 	length := int(binary.LittleEndian.Uint32(plain[28:32]))
 	if string(plain[8:16]) != string(x.sessionID[:]) || length < 4 || length&3 != 0 || length > len(plain)-32 {
 		return nil, ErrEncrypted

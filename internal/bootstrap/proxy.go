@@ -109,10 +109,10 @@ func encodeTransport(transport Transport, packet []byte, now time.Time) ([]byte,
 		words := uint32(len(packet)) >> 2
 		var framed []byte
 		if words < 0x7f {
-			framed = make([]byte, 0, 1+len(packet))
+			framed = borrowBytes(1 + len(packet))[:0]
 			framed = append(framed, byte(words))
 		} else if words < 1<<24 {
-			framed = make([]byte, 0, 4+len(packet))
+			framed = borrowBytes(4 + len(packet))[:0]
 			framed = append(framed, 0x7f, byte(words), byte(words>>8), byte(words>>16))
 		} else {
 			return nil, ErrTransport
@@ -149,7 +149,7 @@ func encodeIntermediateWithPad(packet []byte, pad int) []byte {
 }
 
 func frameAppData(payload []byte) []byte {
-	out := make([]byte, 0, 5+len(payload)+8)
+	out := borrowBytes(5 + len(payload) + 8)[:0]
 	for len(payload) > 0 {
 		chunk := payload
 		if len(chunk) > fakeTLSMaxRecord-5 {

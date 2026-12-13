@@ -50,11 +50,11 @@ func (x *packetBox) seal(payload []byte, toServer bool) ([]byte, error) {
 	if toServer {
 		direction = core.ClientToServer
 	}
-	packet := make([]byte, 24+len(payload), 24+len(payload)+1024)
+	packet := borrowBytes(24 + len(payload) + 1024)[:24+len(payload)]
 	copy(packet[24:], payload)
 	sealed, err := x.crypto.SealInPlace(packet, direction)
 	if err != nil {
-		clear(packet[:cap(packet)])
+		releaseBytes(packet)
 		return nil, ErrPacket
 	}
 	return sealed, nil
@@ -73,20 +73,21 @@ func (x *packetBox) open(packet []byte, fromServer bool) ([]byte, error) {
 	if fromServer {
 		direction = core.ServerToClient
 	}
-	owned := append([]byte(nil), packet...)
+	owned := borrowBytes(len(packet))
+	copy(owned, packet)
 	plain, err := x.crypto.OpenInPlace(owned, direction)
 	if err != nil || len(plain) < 32 {
-		clear(owned)
+		releaseBytes(owned)
 		return nil, ErrPacket
 	}
 	length := int(binary.LittleEndian.Uint32(plain[28:32]))
 	if length < 4 || length&3 != 0 || length > len(plain)-32 {
-		clear(owned)
+		releaseBytes(owned)
 		return nil, ErrPacket
 	}
 	padding := len(plain) - 32 - length
 	if padding < 12 || padding > 1024 {
-		clear(owned)
+		releaseBytes(owned)
 		return nil, ErrPacket
 	}
 	return plain, nil
