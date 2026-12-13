@@ -193,3 +193,47 @@ func TestSparseHighBitAndConstructorChange(t *testing.T) {
 		}
 	}
 }
+
+func TestLongPairPlansAndTruncation(t *testing.T) {
+	r := compileText(t, "pair#1 a:long b:long = Pair;\nbox#2 pair:Pair = Box;\n")
+	p, _ := r.Plan(1)
+	o := NewObject(p)
+	o.Set("a", VInt64(-1<<63))
+	o.Set("b", VInt64(1<<63-1))
+	box, err := r.Build("box", map[string]Value{"pair": VObject(o)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, obj := range []*Object{o, box} {
+		data, err := Encode(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range []*Arena{nil, new(Arena)} {
+			for n := 0; n < len(data); n++ {
+				if _, _, err := DecodeWithArena(r, data[:n], Limits{}, a); err == nil {
+					t.Fatalf("truncation %d accepted", n)
+				}
+				a.Reset()
+			}
+			got, _, err := DecodeWithArena(r, data, Limits{}, a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire, err := Encode(got)
+			if err != nil || !bytes.Equal(wire, data) {
+				t.Fatal("pair round trip", err)
+			}
+			a.Reset()
+			if a != nil {
+				for _, o := range a.objects {
+					for _, v := range o.values {
+						if v.Kind() != KindInvalid {
+							t.Fatal("stale slot")
+						}
+					}
+				}
+			}
+		}
+	}
+}
