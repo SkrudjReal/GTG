@@ -143,10 +143,13 @@ func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[
 	}
 	out.depth++
 	defer func() { out.depth-- }()
-	flags := make(map[string]uint32)
+	var flags map[string]uint32
 	for _, field := range declaration.Fields {
 		if field.Type != "#" {
 			continue
+		}
+		if flags == nil {
+			flags = make(map[string]uint32, 4)
 		}
 		if supplied, ok := fields[field.Name]; ok {
 			value, ok := unsigned(supplied)
@@ -169,10 +172,13 @@ func (x *Schema) encodeFields(out *encoder, declaration Declaration, fields map[
 		_, ok := fields[field.Name]
 		return ok
 	}
-	groups := make(map[flagGroup][]Field, len(declaration.Fields))
+	var groups map[flagGroup][]Field
 	for _, field := range declaration.Fields {
 		if field.Flag < 0 {
 			continue
+		}
+		if groups == nil {
+			groups = make(map[flagGroup][]Field, len(declaration.Fields))
 		}
 		word := optionalFlagName(field.Type)
 		group := flagGroup{word, field.Flag}

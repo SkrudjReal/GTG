@@ -201,13 +201,17 @@ func (x *EncryptedSession) Exchange(ctx context.Context, body []byte) (requestID
 		return 0, nil, err
 	}
 	connection := x.connection
-	cancelDone := make(chan struct{})
-	stopCancel := context.AfterFunc(ctx, func() {
-		_ = connection.SetDeadline(time.Now())
-		close(cancelDone)
-	})
+	var stopCancel func() bool
+	var cancelDone chan struct{}
+	if ctx.Done() != nil {
+		cancelDone = make(chan struct{})
+		stopCancel = context.AfterFunc(ctx, func() {
+			_ = connection.SetDeadline(time.Now())
+			close(cancelDone)
+		})
+	}
 	defer func() {
-		if !stopCancel() {
+		if stopCancel != nil && !stopCancel() {
 			<-cancelDone
 		}
 		if cause := ctx.Err(); cause != nil {
