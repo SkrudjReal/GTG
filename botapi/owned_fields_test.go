@@ -68,3 +68,51 @@ func TestFastMessageOwnsNamesAndText(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateFastPathOwnsFieldsAndPreservesMerges(t *testing.T) {
+	const common = `{"update_id":7,"message":{"chat":{"first_name":"Ada","username":"user"},"from":{"first_name":"Ada","username":"user"},"text":"привет"}}`
+	raw := []byte(common)
+	var got, want Update
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !fastDecodeUpdate(raw, &got) {
+		t.Fatal("unexpected fallback")
+	}
+	clear(raw)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("borrowed source")
+	}
+	*got.Message.From.Username = "edited"
+	*got.Message.Chat.FirstName = "changed"
+	if *got.Message.Chat.Username != "user" || got.Message.From.FirstName != "Ada" {
+		t.Fatal("shared writable names")
+	}
+	old := got.Message
+	if err := (Result{Raw: []byte(`{"update_id":9,"message":{"date":42}}`)}).Decode(&got); err != nil || got.Message != old || got.Message.Date != 42 || *got.Message.Text != "привет" {
+		t.Fatal("message merge")
+	}
+}
+
+func FuzzTypedUpdate(f *testing.F) {
+	for _, s := range []string{`{"text":"ok"}`, `{"text":"a\nb"}`, `{"chat":null}`, `{"text":"ok","entities":[]}`, `{"message_id":01}`, `{"date":-9223372036854775808}`, `{"date":4,"date":6}`, `{},"update_id":44`, `{"from":{"id":3,"is_bot":true}}`, `{"chat":{"id":5},"chat":{"username":"x"}}`} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, body string) {
+		raw := []byte(`{"update_id":7,"message":` + body + `}`)
+		var got, want Update
+		wantErr := json.Unmarshal(raw, &want)
+		if fastDecodeUpdate(raw, &got) {
+			if wantErr != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal("fast decode differs from encoding/json")
+			}
+		} else if !reflect.DeepEqual(got, Update{}) {
+			t.Fatal("partial mutation on fallback")
+		}
+		got = Update{}
+		err := (Result{Raw: raw}).Decode(&got)
+		if (err != nil) != (wantErr != nil) || err == nil && !reflect.DeepEqual(got, want) {
+			t.Fatal("decode mismatch")
+		}
+	})
+}
