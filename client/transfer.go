@@ -220,6 +220,9 @@ func openCDNLanePool(ctx context.Context, primary *Managed, cdnDC int, opts Tran
 }
 
 func dialManagedLanes(ctx context.Context, snap *SchemaSnapshot, baseCfg Config, exportedID int64, exportedBytes []byte, opts TransferOptions) (*lanePool, int, error) {
+	if snap == nil || snap.Registry == nil || snap.Schema == nil || snap.Layer <= 0 {
+		return nil, 0, ErrTransfer
+	}
 	reg := snap.Registry
 	pool := &lanePool{lanes: make([]*Managed, 0, opts.ConnectionsPerDC)}
 
@@ -239,12 +242,10 @@ func dialManagedLanes(ctx context.Context, snap *SchemaSnapshot, baseCfg Config,
 			pool.close()
 			return nil, 0, err
 		}
-		if snap != nil && snap.Schema != nil && snap.Layer > 0 {
-			if err := m.setCompiledSchema(snap.Schema, reg, snap.Layer); err != nil {
-				_ = m.Close()
-				pool.close()
-				return nil, 0, err
-			}
+		if err := m.setCompiledSchema(snap.Schema, reg, snap.Layer); err != nil {
+			_ = m.Close()
+			pool.close()
+			return nil, 0, err
 		}
 		if len(exportedBytes) > 0 {
 			importReq, err := views.AuthImportAuthorization(reg, exportedID, exportedBytes)
