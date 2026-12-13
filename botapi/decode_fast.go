@@ -55,58 +55,59 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 	i = skipJSONSpace(data, i+1)
 
 	var (
-		hasMessageID          bool
-		messageID             int64
-		hasDate               bool
-		date                  int64
-		hasChat               bool
-		chat                  Chat
-		hasFrom               bool
-		from                  User
-		hasSenderChat         bool
-		senderChat            Chat
-		hasViaBot             bool
-		viaBot                User
-		hasText               bool
-		text                  string
-		hasCaption            bool
-		caption               string
-		hasEditDate           bool
-		editDate              int64
-		hasThreadID           bool
-		threadID              int64
-		hasMediaGroupID       bool
-		mediaGroupID          string
-		hasAuthorSig          bool
-		authorSig             string
-		hasEffectID           bool
-		effectID              string
-		hasBusinessConnID     bool
-		businessConnID        string
-		hasSenderTag          bool
-		senderTag             string
-		hasMediaSpoiler       bool
-		mediaSpoiler          bool
-		hasProtectedContent   bool
-		protectedContent      bool
-		hasIsTopicMessage     bool
-		isTopicMessage        bool
-		hasIsAutomaticForward bool
-		isAutomaticForward    bool
-		hasIsFromOffline      bool
-		isFromOffline         bool
-		hasIsPaidPost         bool
-		isPaidPost            bool
-		hasShowCaptionAbove   bool
-		showCaptionAbove      bool
-		hasPaidStarCount      bool
-		paidStarCount         int64
-		hasSenderBoostCount   bool
-		senderBoostCount      int64
-		hasMigrateToChatID    bool
-		migrateToChatID       int64
-		hasMigrateFromChatID  bool
-		migrateFromChatID     int64
+		hasMessageID              bool
+		messageID                 int64
+		hasDate                   bool
+		date                      int64
+		hasChat                   bool
+		chat                      Chat
+		hasFrom                   bool
+		from                      User
+		hasSenderChat             bool
+		senderChat                Chat
+		hasViaBot                 bool
+		viaBot                    User
+		entities, captionEntities *[]MessageEntity
+		hasText                   bool
+		text                      string
+		hasCaption                bool
+		caption                   string
+		hasEditDate               bool
+		editDate                  int64
+		hasThreadID               bool
+		threadID                  int64
+		hasMediaGroupID           bool
+		mediaGroupID              string
+		hasAuthorSig              bool
+		authorSig                 string
+		hasEffectID               bool
+		effectID                  string
+		hasBusinessConnID         bool
+		businessConnID            string
+		hasSenderTag              bool
+		senderTag                 string
+		hasMediaSpoiler           bool
+		mediaSpoiler              bool
+		hasProtectedContent       bool
+		protectedContent          bool
+		hasIsTopicMessage         bool
+		isTopicMessage            bool
+		hasIsAutomaticForward     bool
+		isAutomaticForward        bool
+		hasIsFromOffline          bool
+		isFromOffline             bool
+		hasIsPaidPost             bool
+		isPaidPost                bool
+		hasShowCaptionAbove       bool
+		showCaptionAbove          bool
+		hasPaidStarCount          bool
+		paidStarCount             int64
+		hasSenderBoostCount       bool
+		senderBoostCount          int64
+		hasMigrateToChatID        bool
+		migrateToChatID           int64
+		hasMigrateFromChatID      bool
+		migrateFromChatID         int64
 	)
 	if dst != nil {
 		chat = dst.Chat
@@ -175,6 +176,22 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 				return false
 			}
 			hasViaBot, i = true, end
+		case "entities":
+			if entities != nil || dst != nil && dst.Entities != nil {
+				return false
+			}
+			entities, i, ok = scanEntities(data, i)
+			if !ok {
+				return false
+			}
+		case "caption_entities":
+			if captionEntities != nil || dst != nil && dst.CaptionEntities != nil {
+				return false
+			}
+			captionEntities, i, ok = scanEntities(data, i)
+			if !ok {
+				return false
+			}
 		case "text":
 			v, end, ok := scanPlainJSONString(data, i)
 			if !ok {
@@ -333,6 +350,12 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 	if hasChat {
 		dst.Chat = chat
 	}
+	if entities != nil {
+		dst.Entities = entities
+	}
+	if captionEntities != nil {
+		dst.CaptionEntities = captionEntities
+	}
 	if hasFrom && hasText {
 		// Both pointer fields are owned by this message.
 		if fields == nil {
@@ -343,6 +366,9 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 	} else if hasFrom {
 		u := from
 		dst.From = &u
+	} else if hasText && fields != nil {
+		fields.text = text
+		dst.Text = &fields.text
 	} else if hasText {
 		s := text
 		dst.Text = &s
@@ -432,6 +458,82 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 		dst.MigrateFromChatID = &v
 	}
 	return true
+}
+
+// scanEntities handles flat formatting spans. Nested users, escaped strings
+// and future fields go through encoding/json with the entire message.
+func scanEntities(data []byte, i int) (*[]MessageEntity, int, bool) {
+	if i >= len(data) || data[i] != '[' {
+		return nil, 0, false
+	}
+	i = skipJSONSpace(data, i+1)
+	items := []MessageEntity{}
+	if i < len(data) && data[i] == ']' {
+		return &items, i + 1, true
+	}
+	for i < len(data) && data[i] == '{' {
+		i = skipJSONSpace(data, i+1)
+		var item MessageEntity
+		for {
+			key, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return nil, 0, false
+			}
+			i = skipJSONSpace(data, end)
+			if i >= len(data) || data[i] != ':' {
+				return nil, 0, false
+			}
+			i = skipJSONSpace(data, i+1)
+			switch string(key) {
+			case "type", "url", "custom_emoji_id", "language":
+				value, next, ok := scanPlainJSONString(data, i)
+				if !ok {
+					return nil, 0, false
+				}
+				i = next
+				switch string(key) {
+				case "type":
+					item.Type = string(value)
+				case "url":
+					s := string(value)
+					item.URL = &s
+				case "custom_emoji_id":
+					s := string(value)
+					item.CustomEmojiID = &s
+				case "language":
+					s := string(value)
+					item.Language = &s
+				}
+			case "offset":
+				item.Offset, i, ok = scanJSONInt64(data, i)
+			case "length":
+				item.Length, i, ok = scanJSONInt64(data, i)
+			default:
+				return nil, 0, false
+			}
+			if !ok {
+				return nil, 0, false
+			}
+			i = skipJSONSpace(data, i)
+			if i < len(data) && data[i] == '}' {
+				break
+			}
+			if i >= len(data) || data[i] != ',' {
+				return nil, 0, false
+			}
+			i = skipJSONSpace(data, i+1)
+		}
+		items = append(items, item)
+		i = skipJSONSpace(data, i+1)
+		if i < len(data) && data[i] == ']' {
+			return &items, i + 1, true
+		}
+		if i >= len(data) || data[i] != ',' {
+			break
+		}
+		i = skipJSONSpace(data, i+1)
+	}
+	return nil, 0, false
 }
 
 func fastDecodeChat(data []byte, dst *Chat) bool {
