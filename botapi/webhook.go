@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 )
 
@@ -61,13 +60,12 @@ func Webhook(handler UpdateHandler, options ...WebhookOption) (http.Handler, err
 			writer.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(request.Body, limitWithSentinel(value.maxBody)))
-		if err != nil || int64(len(body)) > value.maxBody {
-			clear(body)
+		body, bp, exceeded, err := readResponseBody(request.Body, value.maxBody)
+		defer putRespSlice(bp)
+		if err != nil || exceeded {
 			writer.WriteHeader(http.StatusRequestEntityTooLarge)
 			return
 		}
-		defer clear(body)
 		var update Object
 		if json.Unmarshal(body, &update) != nil {
 			writer.WriteHeader(http.StatusBadRequest)
