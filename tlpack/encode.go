@@ -163,9 +163,12 @@ func (e *encoder) fields(obj *Object) error {
 	var err error
 	if plan.singleFlagOrd >= 0 && obj.fieldMask != nil && obj.dirty != 0 && (obj.dirty&plan.optionalMask) == 0 {
 		// Fast path: no optional fields were set, so flags == 0 and all conditional ops are skipped.
-		for _, ord8 := range plan.zeroFlagOps {
+		for i, ord8 := range plan.zeroFlagOps {
 			ord := int(ord8)
 			next := &plan.ops[ord]
+			if len(obj.values) != len(plan.ops) {
+				ord = i
+			}
 			switch next.kind {
 			case opFlags:
 				e.u32(0)

@@ -232,18 +232,22 @@ func (v Value) Copy() Value {
 }
 
 type Object struct {
-	plan   *Plan
-	values []Value
+	plan *Plan
 	*fieldMask
 }
 
 // Shallow Object copies share both their value slots and their occupancy mask.
 type fieldMask struct {
-	dirty uint64 // bitmask of written slots for <=64-field plans; ^uint64(0) for >64
+	values []Value
+	dirty  uint64 // bitmask of written slots for <=64-field plans; ^uint64(0) for >64
 }
 
 // The mask and slots share a lifetime independent of the Object handle.
 type (
+	objSlab2 struct {
+		fieldMask
+		vals [2]Value
+	}
 	objSlab4 struct {
 		fieldMask
 		vals [4]Value
@@ -272,28 +276,59 @@ func (o *Object) initFields(plan *Plan, n int) {
 	o.plan = plan
 	switch {
 	case n == 0:
-		o.fieldMask, o.values = new(fieldMask), nil
+		o.fieldMask = new(fieldMask)
+	case n <= 2:
+		s := new(objSlab2)
+		o.fieldMask = &s.fieldMask
+		o.values = s.vals[:n]
 	case n <= 4:
 		s := new(objSlab4)
-		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
+		o.fieldMask = &s.fieldMask
+		o.values = s.vals[:n]
 	case n <= 8:
 		s := new(objSlab8)
-		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
+		o.fieldMask = &s.fieldMask
+		o.values = s.vals[:n]
 	case n <= 16:
 		s := new(objSlab16)
-		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
+		o.fieldMask = &s.fieldMask
+		o.values = s.vals[:n]
 	case n <= 24:
 		s := new(objSlab24)
-		o.fieldMask, o.values = &s.fieldMask, s.vals[:n]
+		o.fieldMask = &s.fieldMask
+		o.values = s.vals[:n]
 	default:
-		o.fieldMask, o.values = new(fieldMask), make([]Value, n)
+		o.fieldMask = &fieldMask{values: make([]Value, n)}
 	}
 }
 
-func (o *Object) setSlot(index int, value Value) {
-	if o.fieldMask == nil {
-		o.fieldMask = new(fieldMask)
+// Zero-flag decodes can store just the required slots, in wire order.
+// Expand on the first write through any shallow copy of the object.
+func (o *Object) slot(index int) Value {
+	if len(o.values) == len(o.plan.ops) {
+		return o.values[index]
 	}
+	bit := uint64(1) << uint(index)
+	if o.dirty&bit == 0 {
+		return Value{}
+	}
+	return o.values[bits.OnesCount64(o.dirty&(bit-1))]
+}
+
+func (o *Object) expand() {
+	if o.plan == nil || len(o.values) == len(o.plan.ops) {
+		return
+	}
+	values := make([]Value, len(o.plan.ops))
+	for i, ord := range o.plan.zeroFlagOps {
+		values[ord] = o.values[i]
+	}
+	clear(o.values)
+	o.values = values
+}
+
+func (o *Object) setSlot(index int, value Value) {
+	o.expand()
 	if value.kind == KindInvalid {
 		o.values[index] = Value{}
 		if uint(index) < 64 && o.dirty != ^uint64(0) {
@@ -317,21 +352,21 @@ func (o *Object) Plan() *Plan {
 }
 
 func (o *Object) Len() int {
-	if o == nil {
+	if o == nil || o.plan == nil {
 		return 0
 	}
-	return len(o.values)
+	return len(o.plan.ops)
 }
 
 func (o *Object) ValueAt(index int) (Value, bool) {
-	if o == nil || index < 0 || index >= len(o.values) {
+	if o == nil || index < 0 || index >= o.Len() {
 		return Value{}, false
 	}
-	return o.values[index], true
+	return o.slot(index), true
 }
 
 func (o *Object) SetValueAt(index int, value Value) bool {
-	if o == nil || index < 0 || index >= len(o.values) {
+	if o == nil || index < 0 || index >= o.Len() {
 		return false
 	}
 	o.setSlot(index, value)
@@ -346,7 +381,7 @@ func (o *Object) Field(name string) (Value, bool) {
 	if !ok {
 		return Value{}, false
 	}
-	return o.values[index], true
+	return o.slot(index), true
 }
 
 func (o *Object) Set(name string, value Value) bool {
@@ -366,10 +401,11 @@ func (o *Object) EachField(fn func(name string, value Value) bool) {
 		return
 	}
 	for ord := range o.plan.ops {
-		if o.values[ord].kind == KindInvalid {
+		v := o.slot(ord)
+		if v.kind == KindInvalid {
 			continue
 		}
-		if !fn(o.plan.ops[ord].name, o.values[ord]) {
+		if !fn(o.plan.ops[ord].name, v) {
 			return
 		}
 	}
@@ -413,6 +449,9 @@ func (o *Object) Copy() *Object {
 		return nil
 	}
 	if o.plan == nil {
+		if o.fieldMask == nil {
+			return new(Object)
+		}
 		out := new(Object)
 		out.initFields(nil, len(o.values))
 		for index := range o.values {
@@ -425,7 +464,7 @@ func (o *Object) Copy() *Object {
 		out.dirty = o.dirty
 		for m := o.dirty; m != 0; m &= m - 1 {
 			idx := bits.TrailingZeros64(m)
-			out.values[idx] = o.values[idx].Copy()
+			out.values[idx] = o.slot(idx).Copy()
 		}
 		return out
 	}

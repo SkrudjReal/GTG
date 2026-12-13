@@ -64,9 +64,6 @@ func (a *Arena) Reset() {
 }
 
 func (a *Arena) object(plan *Plan, size int) *Object {
-	if a == nil {
-		return NewObject(plan)
-	}
 	if a.objN == len(a.objects) {
 		a.objects = append(a.objects, &Object{fieldMask: new(fieldMask)})
 	}
@@ -175,10 +172,11 @@ func DecodeIntoWith(reg *Registry, obj *Object, data []byte, limits Limits, aren
 	if !known {
 		return &UnknownError{ID: constructor, Path: []string{}, Raw: bounded(in.root)}
 	}
-	if obj.plan != plan || obj.fieldMask == nil || len(obj.values) != len(plan.ops) {
+	if obj.plan != plan || obj.fieldMask == nil {
 		// An alias can still hold the previous slice and its mask.
 		obj.initFields(plan, len(plan.ops))
 	} else {
+		obj.expand()
 		if len(obj.values) <= 64 && obj.dirty != 0 && obj.dirty != ^uint64(0) {
 			for m := obj.dirty; m != 0; m &= m - 1 {
 				obj.values[bits.TrailingZeros64(m)] = Value{}
@@ -289,7 +287,20 @@ func (d *decoder) decodeObject(plan *Plan) (*Object, error) {
 		return nil, ErrLimit
 	}
 	d.depth++
-	obj := d.arena.object(plan, len(plan.ops))
+	var obj *Object
+	if d.arena != nil {
+		obj = d.arena.object(plan, len(plan.ops))
+	} else {
+		// Only a leading flags word can be inspected before decoding fields.
+		// Compact plans that fit in a smaller slab without optional slots.
+		size := len(plan.ops)
+		if plan.singleFlagOrd == 0 && size > 8 && len(plan.zeroFlagOps) <= 8 &&
+			d.remaining() >= 4 && binary.LittleEndian.Uint32(d.data[d.pos:]) == 0 {
+			size = len(plan.zeroFlagOps)
+		}
+		obj = new(Object)
+		obj.initFields(plan, size)
+	}
 	err := d.decodeFields(obj)
 	d.depth--
 	if err != nil {
@@ -329,7 +340,7 @@ func (d *decoder) decodeFields(obj *Object) error {
 		vals[flagOrd] = VInt32(int32(word))
 		dirty |= 1 << uint(flagOrd)
 		if word == 0 {
-			for _, ord8 := range plan.zeroFlagOpsAfter {
+			for i, ord8 := range plan.zeroFlagOpsAfter {
 				ord := int(ord8)
 				next := &ops[ord]
 				value, err := d.decodeValue(next)
@@ -340,7 +351,11 @@ func (d *decoder) decodeFields(obj *Object) error {
 					obj.dirty = dirty
 					return err
 				}
-				vals[ord] = value
+				if len(vals) != len(ops) {
+					vals[i+1] = value
+				} else {
+					vals[ord] = value
+				}
 				dirty |= 1 << uint(ord)
 			}
 			obj.dirty = dirty

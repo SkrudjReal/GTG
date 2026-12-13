@@ -15,7 +15,7 @@ func ObjectToDynamic(obj *Object) tl.Dynamic {
 	fields := make(map[string]any, len(obj.plan.ops))
 	for ord := range obj.plan.ops {
 		next := &obj.plan.ops[ord]
-		val := obj.values[ord]
+		val := obj.slot(ord)
 		if val.kind == KindInvalid {
 			continue
 		}

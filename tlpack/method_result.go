@@ -23,7 +23,7 @@ func (o *Object) resultType(depth int) (string, error) {
 		if !strings.HasPrefix(op.typeExpr, "!") || tl.BindResult(o.plan.Result, op.typeExpr[1:], "*") == o.plan.Result {
 			continue
 		}
-		query, ok := o.values[i].Object()
+		query, ok := o.slot(i).Object()
 		if !ok {
 			return "", ErrCodec
 		}

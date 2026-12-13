@@ -203,7 +203,7 @@ func (b *anyBuilder) stepNode() error {
 }
 
 func (b *anyBuilder) checkObjectCycle(obj *Object, depth int) error {
-	if obj == nil {
+	if obj == nil || obj.fieldMask == nil {
 		return nil
 	}
 	if depth >= b.limits.MaxDepth {
