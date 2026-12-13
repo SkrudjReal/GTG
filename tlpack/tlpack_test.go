@@ -373,8 +373,13 @@ func TestRealSchemasCompile(t *testing.T) {
 	if views.slot != forwards.slot || views.bit != forwards.bit {
 		t.Fatal("views/forwards must share one bit")
 	}
-	key := views.slot<<8 | int(views.bit)
-	if len(plan.groups[key]) < 2 {
+	msg := NewObject(plan)
+	msg.Set("views", VInt32(2))
+	if _, ok := msg.flagWord(views.slot); ok {
+		t.Fatal("partial shared flag group accepted")
+	}
+	msg.Set("forwards", VInt32(3))
+	if word, ok := msg.flagWord(views.slot); !ok || word != 1<<views.bit {
 		t.Fatal("shared group missing")
 	}
 	if plan.Len() < 30 {

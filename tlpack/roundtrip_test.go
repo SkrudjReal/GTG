@@ -78,7 +78,15 @@ func (g *gen) object(plan *Plan, depth int) (*Object, bool) {
 		return nil, false
 	}
 	obj := NewObject(plan)
-	for key, members := range plan.groups {
+	// Group by schema metadata independently of the encoder's linked lists.
+	groups := make(map[int][]int)
+	for i, op := range plan.ops {
+		if op.slot >= 0 {
+			key := op.slot<<8 | int(op.bit)
+			groups[key] = append(groups[key], i)
+		}
+	}
+	for _, members := range groups {
 		if g.rng.IntN(100) >= 55 {
 			continue
 		}
@@ -98,7 +106,6 @@ func (g *gen) object(plan *Plan, depth int) (*Object, bool) {
 		for index, ord := range members {
 			obj.values[ord] = values[index]
 		}
-		_ = key
 	}
 	for ord := range plan.ops {
 		item := &plan.ops[ord]
