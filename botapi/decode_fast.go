@@ -1,14 +1,52 @@
 package botapi
 
 import (
+	"bytes"
 	"strconv"
 	"unicode/utf8"
 )
+
+// fastDecodeUpdate accepts the compact update_id + message envelope.
+// Preserve encoding/json merge semantics for existing messages. A nested
+// decode must consume the entire body before either field is committed.
+func fastDecodeUpdate(data []byte, dst *Update) bool {
+	if dst.Message != nil {
+		return false
+	}
+	body, ok := bytes.CutPrefix(data, []byte(`{"update_id":`))
+	if !ok {
+		return false
+	}
+	id, end, ok := scanJSONInt64(body, 0)
+	if !ok {
+		return false
+	}
+	body, ok = bytes.CutPrefix(body[end:], []byte(`,"message":`))
+	if !ok || len(body) < 3 || body[len(body)-1] != '}' || body[0] != '{' {
+		return false
+	}
+	if !decodeSimpleMessage(body[:len(body)-1], nil, dst) {
+		return false
+	}
+	dst.UpdateID = id
+	return true
+}
 
 // fastDecodeMessage decodes common Bot API Message JSON payloads without
 // reflection. Any unknown, nested complex, escaped, or null field returns
 // false without mutating dst so Result.Decode falls back to encoding/json.
 func fastDecodeMessage(data []byte, dst *Message) bool {
+	return decodeSimpleMessage(data, dst, nil)
+}
+
+type messageFields struct {
+	from User
+	text string
+}
+
+// For an update, allocate the Message only after the simple parse succeeds.
+// Complex messages fall back to encoding/json without a second Message.
+func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 	n := len(data)
 	i := skipJSONSpace(data, 0)
 	if i >= n || data[i] != '{' {
@@ -22,7 +60,7 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 		hasDate               bool
 		date                  int64
 		hasChat               bool
-		chat                  = dst.Chat
+		chat                  Chat
 		hasFrom               bool
 		from                  User
 		hasSenderChat         bool
@@ -70,18 +108,21 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 		hasMigrateFromChatID  bool
 		migrateFromChatID     int64
 	)
-	if dst.From != nil {
-		from = *dst.From
-	}
-	if dst.SenderChat != nil {
-		senderChat = *dst.SenderChat
-	}
-	if dst.ViaBot != nil {
-		viaBot = *dst.ViaBot
+	if dst != nil {
+		chat = dst.Chat
+		if dst.From != nil {
+			from = *dst.From
+		}
+		if dst.SenderChat != nil {
+			senderChat = *dst.SenderChat
+		}
+		if dst.ViaBot != nil {
+			viaBot = *dst.ViaBot
+		}
 	}
 
 	if i < n && data[i] == '}' {
-		return skipJSONSpace(data, i+1) == n
+		return update == nil && skipJSONSpace(data, i+1) == n
 	}
 
 	for {
@@ -117,7 +158,7 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 			}
 			hasChat, i = true, end
 		case "from":
-			end, ok := fastDecodeUserAt(data, i, &from)
+			end, ok := fastDecodeUserAt(data, i, &from, &chat)
 			if !ok {
 				return false
 			}
@@ -129,7 +170,7 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 			}
 			hasSenderChat, i = true, end
 		case "via_bot":
-			end, ok := fastDecodeUserAt(data, i, &viaBot)
+			end, ok := fastDecodeUserAt(data, i, &viaBot, nil)
 			if !ok {
 				return false
 			}
@@ -274,6 +315,15 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 		return false
 	}
 
+	var fields *messageFields
+	if update != nil {
+		m := new(struct {
+			Message
+			messageFields
+		})
+		dst, fields = &m.Message, &m.messageFields
+		update.Message = dst
+	}
 	if hasMessageID {
 		dst.MessageID = messageID
 	}
@@ -285,10 +335,10 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 	}
 	if hasFrom && hasText {
 		// Both pointer fields are owned by this message.
-		fields := &struct {
-			from User
-			text string
-		}{from, text}
+		if fields == nil {
+			fields = new(messageFields)
+		}
+		fields.from, fields.text = from, text
 		dst.From, dst.Text = &fields.from, &fields.text
 	} else if hasFrom {
 		u := from
@@ -513,7 +563,7 @@ func fastDecodeChatAt(data []byte, i int, dst *Chat) (int, bool) {
 func fastDecodeUser(data []byte, dst *User) bool {
 	i := skipJSONSpace(data, 0)
 	staged := *dst
-	end, ok := fastDecodeUserAt(data, i, &staged)
+	end, ok := fastDecodeUserAt(data, i, &staged, nil)
 	if !ok || skipJSONSpace(data, end) != len(data) {
 		return false
 	}
@@ -521,7 +571,7 @@ func fastDecodeUser(data []byte, dst *User) bool {
 	return true
 }
 
-func fastDecodeUserAt(data []byte, i int, dst *User) (int, bool) {
+func fastDecodeUserAt(data []byte, i int, dst *User, chat *Chat) (int, bool) {
 	n := len(data)
 	if i >= n || data[i] != '{' {
 		return 0, false
@@ -561,7 +611,14 @@ func fastDecodeUserAt(data []byte, i int, dst *User) (int, bool) {
 			if !ok {
 				return 0, false
 			}
-			dst.FirstName, i = string(v), end
+			// In private chats these immutable strings often match. Keep
+			// the optional pointer fields independently writable.
+			if chat != nil && chat.FirstName != nil && string(v) == *chat.FirstName {
+				dst.FirstName = *chat.FirstName
+			} else {
+				dst.FirstName = string(v)
+			}
+			i = end
 		case "last_name":
 			v, end, ok := scanPlainJSONString(data, i)
 			if !ok {
@@ -574,7 +631,12 @@ func fastDecodeUserAt(data []byte, i int, dst *User) (int, bool) {
 			if !ok {
 				return 0, false
 			}
-			s := string(v)
+			var s string
+			if chat != nil && chat.Username != nil && string(v) == *chat.Username {
+				s = *chat.Username
+			} else {
+				s = string(v)
+			}
 			dst.Username, i = &s, end
 		case "language_code":
 			v, end, ok := scanPlainJSONString(data, i)

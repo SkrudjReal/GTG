@@ -973,6 +973,10 @@ func (x Result) Decode(value any) error {
 		return ErrResponse
 	}
 	switch dst := value.(type) {
+	case *Update:
+		if dst != nil && fastDecodeUpdate(x.Raw, dst) {
+			return nil
+		}
 	case *Message:
 		if dst != nil && fastDecodeMessage(x.Raw, dst) {
 			return nil
