@@ -171,4 +171,3 @@ views/views_test.go
 api/calls_secret_flow_test.go
 core/secret_chat_flow_test.go
 client/netflow_bench_test.go
-core/bench_support_test.go
