@@ -367,6 +367,101 @@ func (s *Stream) writeOne(req *streamWrite) error {
 	return err
 }
 
+func (s *Stream) writeBatch(reqs []*streamWrite) error {
+	type sealedWrite struct {
+		req    *streamWrite
+		meta   sealedMeta
+		packet []byte
+	}
+	live := reqs[:0]
+	for _, req := range reqs {
+		if req.body == nil {
+			continue
+		}
+		s.mu.Lock()
+		if s.err != nil {
+			err := s.err
+			s.mu.Unlock()
+			releaseBytes(req.body)
+			req.body = nil
+			return err
+		}
+		abandoned := req.abandoned
+		s.mu.Unlock()
+		if abandoned {
+			releaseBytes(req.body)
+			req.body = nil
+			continue
+		}
+		live = append(live, req)
+	}
+	if len(live) == 0 {
+		return nil
+	}
+	seals := make([]sealedWrite, 0, len(live))
+	defer func() {
+		for _, item := range seals {
+			if item.packet != nil {
+				releaseBytes(item.packet)
+			}
+		}
+	}()
+	s.session.mu.Lock()
+	for _, req := range live {
+		meta, packet, err := s.session.sealMessageMeta(req.body, req.content)
+		req.body = nil
+		if err != nil {
+			s.session.mu.Unlock()
+			return err
+		}
+		seals = append(seals, sealedWrite{req: req, meta: meta, packet: packet})
+	}
+	s.session.mu.Unlock()
+	packets := make([][]byte, len(seals))
+	for index := range seals {
+		packets[index] = seals[index].packet
+	}
+	s.mu.Lock()
+	if s.err != nil {
+		err := s.err
+		s.mu.Unlock()
+		return err
+	}
+	for index := range seals {
+		item := &seals[index]
+		item.req.id = item.meta.id
+		if !item.req.abandoned && item.req.reply != nil {
+			s.pending[item.meta.id] = item.req.reply
+		}
+	}
+	s.mu.Unlock()
+	counts, err := s.connection.WritePacketsTracked(packets)
+	if s.session.diag != nil {
+		for index := range seals {
+			item := &seals[index]
+			framedLen := 0
+			if index < len(counts) {
+				framedLen = counts[index]
+			}
+			entry := FrameDiag{
+				Direction:   "out",
+				Constructor: item.meta.ctor,
+				SeqNo:       item.meta.seqNo,
+				BodyLen:     item.meta.bodyLen,
+				PlainLen:    item.meta.plainLen,
+				CipherLen:   len(item.packet),
+				FramedLen:   framedLen,
+				SaltGen:     item.meta.saltGen,
+			}
+			if err != nil {
+				entry.Err = err.Error()
+			}
+			s.session.diag.record(entry, item.meta.id)
+		}
+	}
+	return err
+}
+
 func (s *Stream) flushAcks() error {
 	for {
 		batch, more := s.popAckBatch()
@@ -391,6 +486,7 @@ func (s *Stream) flushAcks() error {
 
 func (s *Stream) writer() {
 	defer s.wg.Done()
+	var batchBuf []*streamWrite
 	defer func() {
 		for {
 			select {
@@ -411,10 +507,27 @@ func (s *Stream) writer() {
 				return
 			}
 		case req := <-s.writes:
-			if err := s.writeOne(req); err != nil {
+			batch := append(batchBuf[:0], req)
+			for len(batch) < 32 {
+				select {
+				case more := <-s.writes:
+					batch = append(batch, more)
+				default:
+					goto sealed
+				}
+			}
+		sealed:
+			var err error
+			if len(batch) == 1 {
+				err = s.writeOne(batch[0])
+			} else {
+				err = s.writeBatch(batch)
+			}
+			if err != nil {
 				s.fail(err)
 				return
 			}
+			batchBuf = batch[:0]
 		}
 	}
 }

@@ -147,6 +147,127 @@ func (x *Connection) WritePacketTracked(packet []byte) (int, error) {
 	}
 }
 
+func (x *Connection) WritePacketsTracked(packets [][]byte) ([]int, error) {
+	if x == nil || x.connection == nil || len(packets) == 0 {
+		return nil, ErrTransport
+	}
+	if len(packets) == 1 {
+		count, err := x.WritePacketTracked(packets[0])
+		return []int{count}, err
+	}
+	counts := make([]int, len(packets))
+	for _, packet := range packets {
+		if len(packet) == 0 || len(packet) > 1<<20 || len(packet)&3 != 0 {
+			return nil, ErrTransport
+		}
+		if check := x.packetCheck.Load(); check != nil {
+			if err := (*check)(packet); err != nil {
+				return nil, err
+			}
+		}
+	}
+	x.writeMu.Lock()
+	defer x.writeMu.Unlock()
+	if x.box != nil {
+		total := 0
+		joined := borrowBytes(8192)[:0]
+		for index, packet := range packets {
+			framed, err := encodeTransport(x.transport, packet, time.Now())
+			if err != nil {
+				releaseBytes(joined)
+				return nil, err
+			}
+			counts[index] = len(framed)
+			if len(joined)+len(framed) > cap(joined) {
+				grown := borrowBytes(2 * (len(joined) + len(framed)))
+				grown = grown[:copy(grown, joined)]
+				releaseBytes(joined)
+				joined = grown
+			}
+			joined = append(joined, framed...)
+			releaseBytes(framed)
+			total += counts[index]
+		}
+		sealed := borrowBytes(len(joined))
+		if err := x.box.Encrypt(sealed, joined); err != nil {
+			releaseBytes(joined)
+			releaseBytes(sealed)
+			return nil, ErrTransport
+		}
+		releaseBytes(joined)
+		outbound := sealed
+		if x.records {
+			outbound = frameAppData(sealed)
+			releaseBytes(sealed)
+		}
+		_, err := writeAllCount(x.connection, outbound)
+		releaseBytes(outbound)
+		return counts, err
+	}
+	if x.transport == PaddedIntermediate {
+		for index, packet := range packets {
+			count, err := x.writeIntermediate(packet, true)
+			counts[index] = count
+			if err != nil {
+				return counts, err
+			}
+		}
+		return counts, nil
+	}
+	parts := make(net.Buffers, 0, 2*len(packets))
+	headers := make([][4]byte, len(packets))
+	for index, packet := range packets {
+		var headerLen int
+		switch x.transport {
+		case Abridged:
+			words := len(packet) >> 2
+			if words >= 1<<24 {
+				return nil, ErrTransport
+			}
+			if words < 0x7f {
+				headers[index][0] = byte(words)
+				headerLen = 1
+			} else {
+				headers[index] = [4]byte{0x7f, byte(words), byte(words >> 8), byte(words >> 16)}
+				headerLen = 4
+			}
+		case Intermediate:
+			binary.LittleEndian.PutUint32(headers[index][:], uint32(len(packet)))
+			headerLen = 4
+		default:
+			return nil, ErrTransport
+		}
+		parts = append(parts, headers[index][:headerLen], packet)
+		counts[index] = headerLen + len(packet)
+	}
+	var written int64
+	var err error
+	if tcp, ok := x.connection.(*net.TCPConn); ok {
+		written, err = parts.WriteTo(tcp)
+	} else {
+		for _, part := range parts {
+			count, partErr := writeAllCount(x.connection, part)
+			written += int64(count)
+			if partErr != nil {
+				err = partErr
+				break
+			}
+		}
+	}
+	if err == nil && written != int64(sumCounts(counts)) {
+		err = ErrTransport
+	}
+	return counts, err
+}
+
+func sumCounts(counts []int) int {
+	total := 0
+	for _, count := range counts {
+		total += count
+	}
+	return total
+}
+
 func (x *Connection) ReadPacket() ([]byte, error) {
 	if x == nil || x.connection == nil {
 		return nil, ErrTransport
