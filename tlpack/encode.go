@@ -249,25 +249,25 @@ func (e *encoder) value(item *op, value Value) error {
 		if value.kind != KindString {
 			return ErrCodec
 		}
-		e.bytes(value.b)
+		e.bytes(value.rawBytes())
 		return nil
 	case opBytes:
 		if value.kind != KindBytes {
 			return ErrCodec
 		}
-		e.bytes(value.b)
+		e.bytes(value.rawBytes())
 		return nil
 	case opInt128:
-		if value.kind != KindInt128 || len(value.b) != 16 {
+		if value.kind != KindInt128 || len(value.rawBytes()) != 16 {
 			return ErrCodec
 		}
-		e.fixed(value.b)
+		e.fixed(value.rawBytes())
 		return nil
 	case opInt256:
-		if value.kind != KindInt256 || len(value.b) != 32 {
+		if value.kind != KindInt256 || len(value.rawBytes()) != 32 {
 			return ErrCodec
 		}
-		e.fixed(value.b)
+		e.fixed(value.rawBytes())
 		return nil
 	case opBoxed:
 		if value.kind == KindUnknown {

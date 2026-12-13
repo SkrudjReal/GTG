@@ -24,17 +24,22 @@ const (
 	KindInt256
 )
 
-// Value stores scalar bits in i. ptr holds an object or the backing array of a list.
+// Value holds scalar bits or a length in i. For variable-sized values ptr
+// keeps the typed backing array alive. Only KindUnknown needs the extra ID.
 type Value struct {
+	ptr      unsafe.Pointer
+	i        int64
+	id       uint32
 	kind     Kind
 	borrowed bool
-	i        int64
-	b        []byte
-	ptr      unsafe.Pointer
+}
+
+func byteValue(kind Kind, data []byte, borrowed bool) Value {
+	return Value{kind: kind, borrowed: borrowed, ptr: unsafe.Pointer(unsafe.SliceData(data)), i: int64(len(data))}
 }
 
 func (v Value) rawBytes() []byte {
-	return v.b
+	return unsafe.Slice((*byte)(v.ptr), int(v.i))
 }
 
 func (v Value) rawObj() *Object {
@@ -58,35 +63,35 @@ func VFloat64(value float64) Value {
 }
 
 func VString(value string) Value {
-	return Value{kind: KindString, b: unsafe.Slice(unsafe.StringData(value), len(value))}
+	return Value{kind: KindString, ptr: unsafe.Pointer(unsafe.StringData(value)), i: int64(len(value))}
 }
 
 func VBytes(value []byte) Value {
-	return Value{kind: KindBytes, b: append([]byte(nil), value...)}
+	return byteValue(KindBytes, append([]byte(nil), value...), false)
 }
 
 func VInt128(value [16]byte) Value {
 	cp := new([16]byte)
 	*cp = value
-	return Value{kind: KindInt128, b: cp[:]}
+	return byteValue(KindInt128, cp[:], false)
 }
 
 func VInt256(value [32]byte) Value {
 	cp := new([32]byte)
 	*cp = value
-	return Value{kind: KindInt256, b: cp[:]}
+	return byteValue(KindInt256, cp[:], false)
 }
 
 func BorrowString(value []byte) Value {
-	return Value{kind: KindString, b: value, borrowed: true}
+	return byteValue(KindString, value, true)
 }
 
 func BorrowBytes(value []byte) Value {
-	return Value{kind: KindBytes, b: value, borrowed: true}
+	return byteValue(KindBytes, value, true)
 }
 
 func borrowFixed(kind Kind, value []byte) Value {
-	return Value{kind: kind, b: value, borrowed: true}
+	return byteValue(kind, value, true)
 }
 
 func VTrue() Value {
@@ -102,7 +107,9 @@ func VList(items []Value) Value {
 }
 
 func VUnknown(value Unknown) Value {
-	return Value{kind: KindUnknown, i: int64(value.ID), b: value.Raw}
+	v := byteValue(KindUnknown, value.Raw, false)
+	v.id = value.ID
+	return v
 }
 
 func (v Value) Kind() Kind { return v.kind }
@@ -135,33 +142,33 @@ func (v Value) String() (string, bool) {
 		return "", false
 	}
 	if !v.borrowed {
-		return unsafe.String(unsafe.SliceData(v.b), len(v.b)), true
+		return unsafe.String((*byte)(v.ptr), int(v.i)), true
 	}
-	return string(v.b), true
+	return string(v.rawBytes()), true
 }
 
 func (v Value) Bytes() ([]byte, bool) {
 	if v.kind != KindBytes {
 		return nil, false
 	}
-	return v.b, true
+	return v.rawBytes(), true
 }
 
 func (v Value) Int128() ([16]byte, bool) {
 	var out [16]byte
-	if v.kind != KindInt128 || len(v.b) != 16 {
+	if v.kind != KindInt128 || len(v.rawBytes()) != 16 {
 		return out, false
 	}
-	copy(out[:], v.b)
+	copy(out[:], v.rawBytes())
 	return out, true
 }
 
 func (v Value) Int256() ([32]byte, bool) {
 	var out [32]byte
-	if v.kind != KindInt256 || len(v.b) != 32 {
+	if v.kind != KindInt256 || len(v.rawBytes()) != 32 {
 		return out, false
 	}
-	copy(out[:], v.b)
+	copy(out[:], v.rawBytes())
 	return out, true
 }
 
@@ -190,7 +197,7 @@ func (v Value) Unknown() (Unknown, bool) {
 	if v.kind != KindUnknown {
 		return Unknown{}, false
 	}
-	return Unknown{ID: uint32(v.i), Raw: v.b}, true
+	return Unknown{ID: v.id, Raw: v.rawBytes()}, true
 }
 
 func (v Value) Copy() Value {
@@ -199,12 +206,10 @@ func (v Value) Copy() Value {
 		if !v.borrowed {
 			return v
 		}
-		return VString(string(v.b))
+		return VString(string(v.rawBytes()))
 	case KindBytes, KindInt128, KindInt256, KindUnknown:
-		out := Value{kind: v.kind, i: v.i}
-		if v.b != nil {
-			out.b = append([]byte(nil), v.b...)
-		}
+		out := byteValue(v.kind, append([]byte(nil), v.rawBytes()...), false)
+		out.id = v.id
 		return out
 	case KindObject:
 		if v.ptr == nil {

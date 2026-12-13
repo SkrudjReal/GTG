@@ -101,22 +101,22 @@ func validateOpValue(item *op, value Value) error {
 		if value.kind != KindString {
 			return fmt.Errorf("want string")
 		}
-		if len(value.b) > 0xffffff {
+		if len(value.rawBytes()) > 0xffffff {
 			return ErrLimit
 		}
 	case opBytes:
 		if value.kind != KindBytes {
 			return fmt.Errorf("want bytes")
 		}
-		if len(value.b) > 0xffffff {
+		if len(value.rawBytes()) > 0xffffff {
 			return ErrLimit
 		}
 	case opInt128:
-		if value.kind != KindInt128 || len(value.b) != 16 {
+		if value.kind != KindInt128 || len(value.rawBytes()) != 16 {
 			return fmt.Errorf("want int128")
 		}
 	case opInt256:
-		if value.kind != KindInt256 || len(value.b) != 32 {
+		if value.kind != KindInt256 || len(value.rawBytes()) != 32 {
 			return fmt.Errorf("want int256")
 		}
 	case opBoxed:

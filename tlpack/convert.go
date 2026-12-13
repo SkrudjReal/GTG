@@ -50,9 +50,9 @@ func valueToAny(val Value) (any, bool) {
 		s, _ := val.String()
 		return s, true
 	case KindBytes:
-		return append([]byte(nil), val.b...), true
+		return append([]byte(nil), val.rawBytes()...), true
 	case KindInt128, KindInt256:
-		return append([]byte(nil), val.b...), true
+		return append([]byte(nil), val.rawBytes()...), true
 	case KindTrue:
 		return val.i != 0, true
 	case KindObject:
@@ -74,8 +74,8 @@ func valueToAny(val Value) (any, bool) {
 	case KindUnknown:
 		return tl.Dynamic{Name: "unknown", Fields: map[string]any{
 			"_":    "unknownConstructor",
-			"_cid": uint32(val.i),
-			"_raw": append([]byte(nil), val.b...),
+			"_cid": val.id,
+			"_raw": append([]byte(nil), val.rawBytes()...),
 		}}, true
 	default:
 		return nil, false
