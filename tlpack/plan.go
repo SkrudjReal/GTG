@@ -49,7 +49,6 @@ type Plan struct {
 	zeroFlagOpsAfter []uint8 // ordered required ops strictly after singleFlagOrd
 	ops              []op
 	names            map[string]int
-	groups           map[int][]int
 }
 
 func (p *Plan) Len() int { return len(p.ops) }
@@ -148,13 +147,6 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field, opSlab []op) ([
 		plan.ops = append(plan.ops, next)
 		if plan.names != nil {
 			plan.names[field.Name] = ord
-		}
-		if next.slot >= 0 {
-			if plan.groups == nil {
-				plan.groups = make(map[int][]int)
-			}
-			key := next.slot<<8 | int(next.bit)
-			plan.groups[key] = append(plan.groups[key], ord)
 		}
 	}
 	if flagCount == 1 && len(plan.ops) <= 64 {

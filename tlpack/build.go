@@ -66,13 +66,11 @@ func (r *Registry) Build(name string, fields map[string]Value) (*Object, error) 
 }
 
 func validateFlagGroups(obj *Object) error {
-	for _, members := range obj.plan.groups {
-		if len(members) > 1 {
-			present := obj.values[members[0]].kind != KindInvalid
-			for _, ord := range members[1:] {
-				if (obj.values[ord].kind != KindInvalid) != present {
-					return fmt.Errorf("incomplete shared flag group")
-				}
+	// Use the same per-word chains and consistency check as Encode.
+	for i := range obj.plan.ops {
+		if obj.plan.ops[i].kind == opFlags {
+			if _, ok := obj.flagWord(i); !ok {
+				return fmt.Errorf("incomplete shared flag group")
 			}
 		}
 	}
