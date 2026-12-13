@@ -330,7 +330,7 @@ func decodeMessage(data []byte) *Message {
 		k := string(key)
 		if attrs != nil {
 			if name, ok := attributeName(key); ok {
-				v, ok := attributeValue(value, k == "chat" || k == "from")
+				v, ok := attributeValue(value, k, attrs)
 				if ok {
 					attrs[name] = v
 				} else {
@@ -551,32 +551,57 @@ func decodeChatMemberUpdate(data []byte) *ChatMemberUpdate {
 	return &ChatMemberUpdate{Chat: chat, From: from, Raw: data}
 }
 
+// Scan the raw peer once. The typed API keeps the first occurrence of
+// each field, even when it is null or has the wrong type.
+type peerFields struct {
+	id, kind, bot, username, first, last, title []byte
+}
+
+func scanPeer(data []byte) peerFields {
+	var fields peerFields
+	visitObjectFields(data, func(key, value []byte) {
+		var dst *[]byte
+		switch string(key) {
+		case "id":
+			dst = &fields.id
+		case "type":
+			dst = &fields.kind
+		case "is_bot":
+			dst = &fields.bot
+		case "username":
+			dst = &fields.username
+		case "first_name":
+			dst = &fields.first
+		case "last_name":
+			dst = &fields.last
+		case "title":
+			dst = &fields.title
+		default:
+			return
+		}
+		if *dst == nil {
+			*dst = value
+		}
+	})
+	return fields
+}
+
 func decodeUser(data []byte) User {
-	identifier, ok := objectField(data, "id")
-	if !ok {
-		return User{}
-	}
-	id, ok := integer(identifier)
+	fields := scanPeer(data)
+	id, ok := integer(fields.id)
 	if !ok || id == 0 {
 		return User{}
 	}
-	result := User{ID: id, Raw: data, Username: stringField(data, "username"), FirstName: stringField(data, "first_name"), LastName: stringField(data, "last_name")}
-	if bot, ok := objectField(data, "is_bot"); ok {
-		result.IsBot = bytes.Equal(bot, []byte("true"))
-	}
-	return result
+	return User{ID: id, Raw: data, Username: rawString(fields.username), FirstName: rawString(fields.first), LastName: rawString(fields.last), IsBot: bytes.Equal(fields.bot, []byte("true"))}
 }
 
 func decodeChat(data []byte) Chat {
-	identifier, ok := objectField(data, "id")
-	if !ok {
-		return Chat{}
-	}
-	id, ok := integer(identifier)
+	fields := scanPeer(data)
+	id, ok := integer(fields.id)
 	if !ok || id == 0 {
 		return Chat{}
 	}
-	return Chat{ID: id, Type: stringField(data, "type"), Title: stringField(data, "title"), Username: stringField(data, "username"), Raw: data}
+	return Chat{ID: id, Type: rawString(fields.kind), Title: rawString(fields.title), Username: rawString(fields.username), Raw: data}
 }
 
 func decodeFile(data []byte) *File {
@@ -635,11 +660,23 @@ func attributeName(raw []byte) (string, bool) {
 	return name, err == nil
 }
 
-func attributeValue(raw []byte, flatObject bool) (any, bool) {
+func attributeValue(raw []byte, key string, attrs map[string]any) (any, bool) {
 	switch raw[0] {
 	case '"':
 		inner := raw[1 : len(raw)-1]
 		if bytes.IndexByte(inner, '\\') < 0 && utf8.Valid(inner) {
+			if key == "type" {
+				switch string(inner) {
+				case "private":
+					return "private", true
+				case "group":
+					return "group", true
+				case "supergroup":
+					return "supergroup", true
+				case "channel":
+					return "channel", true
+				}
+			}
 			return string(inner), true
 		}
 	case 't':
@@ -649,7 +686,14 @@ func attributeValue(raw []byte, flatObject bool) (any, bool) {
 	case 'n':
 		return nil, true
 	case '{':
-		if flatObject {
+		if attrs != nil && (key == "chat" || key == "from") {
+			// In private chats, both maps often contain the same names.
+			// Only immutable strings may be shared between them.
+			other := "from"
+			if key == "from" {
+				other = "chat"
+			}
+			peer, _ := attrs[other].(map[string]any)
 			fields := make(map[string]any)
 			visitObjectFields(raw, func(key, value []byte) {
 				if fields == nil {
@@ -660,7 +704,15 @@ func attributeValue(raw []byte, flatObject bool) (any, bool) {
 					fields = nil
 					return
 				}
-				v, ok := attributeValue(value, false)
+				if peer != nil && value[0] == '"' {
+					if v := peer[name]; v != nil {
+						if text, ok := v.(string); ok && string(value[1:len(value)-1]) == text && !strings.ContainsRune(text, '\\') {
+							fields[name] = v
+							return
+						}
+					}
+				}
+				v, ok := attributeValue(value, name, nil)
 				if !ok {
 					fields = nil
 					return
@@ -1000,8 +1052,12 @@ func objectField(data []byte, wanted string) ([]byte, bool) {
 }
 
 func stringField(data []byte, name string) Bytes {
-	value, ok := objectField(data, name)
-	if !ok || len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
+	value, _ := objectField(data, name)
+	return rawString(value)
+}
+
+func rawString(value []byte) Bytes {
+	if len(value) < 2 || value[0] != '"' || value[len(value)-1] != '"' {
 		return nil
 	}
 	return Bytes(value[1 : len(value)-1])
