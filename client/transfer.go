@@ -227,6 +227,8 @@ func dialManagedLanes(ctx context.Context, snap *SchemaSnapshot, baseCfg Config,
 		laneCfg := cloneConfig(baseCfg)
 		laneCfg.Schema = nil
 		laneCfg.SchemaLoader = nil
+		// Transfer lanes use the primary's immutable snapshot for this transfer.
+		laneCfg.skipSchemaRefresh = true
 		if opts.InFlightPerConnection > 1 && laneCfg.UpdateBuffer < opts.InFlightPerConnection*4 {
 			laneCfg.UpdateBuffer = opts.InFlightPerConnection * 4
 		}
@@ -238,7 +240,7 @@ func dialManagedLanes(ctx context.Context, snap *SchemaSnapshot, baseCfg Config,
 			return nil, 0, err
 		}
 		if snap != nil && snap.Schema != nil && snap.Layer > 0 {
-			if err := m.SetSchema(snap.Schema, snap.Layer); err != nil {
+			if err := m.setCompiledSchema(snap.Schema, reg, snap.Layer); err != nil {
 				_ = m.Close()
 				pool.close()
 				return nil, 0, err

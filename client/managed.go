@@ -206,17 +206,9 @@ func (x *Managed) SyncSchema(ctx context.Context, opts schema.ResolveOptions) (*
 	if accepted.Schema == nil || accepted.Registry == nil || accepted.Layer <= 0 {
 		return nil, ErrLifecycle
 	}
-	if !x.mu.TryLock() {
-		return nil, ErrSchemaBusy
-	}
-	defer x.mu.Unlock()
-	if x.closed.Load() {
-		return nil, ErrLifecycle
-	}
-	if err := x.applySnapshotLocked(accepted.Schema, accepted.Registry, accepted.Layer); err != nil {
+	if err := x.setCompiledSchema(accepted.Schema, accepted.Registry, accepted.Layer); err != nil {
 		return nil, err
 	}
-	x.explicitSchema.Store(true)
 	return accepted, nil
 }
 
@@ -231,6 +223,10 @@ func (x *Managed) SetSchema(value *tl.Schema, layer int) error {
 	if err != nil {
 		return err
 	}
+	return x.setCompiledSchema(value, reg, layer)
+}
+
+func (x *Managed) setCompiledSchema(value *tl.Schema, reg *tlpack.Registry, layer int) error {
 	if !x.mu.TryLock() {
 		return ErrSchemaBusy
 	}
@@ -245,13 +241,22 @@ func (x *Managed) SetSchema(value *tl.Schema, layer int) error {
 	return nil
 }
 
+// Native sessions can publish the same immutable registry. Custom sessions
+// still get to validate or reject the schema through their public setter.
+func setSessionSchema(session RPCSession, value *tl.Schema, reg *tlpack.Registry, layer int) error {
+	if c, ok := session.(*Client); ok {
+		return c.publishSnapshot(value, reg, layer)
+	}
+	setter, ok := session.(schemaSetter)
+	if !ok {
+		return ErrLifecycle
+	}
+	return setter.SetSchema(value, layer)
+}
+
 func (x *Managed) applySnapshotLocked(value *tl.Schema, reg *tlpack.Registry, layer int) error {
 	if x.session != nil {
-		setter, ok := x.session.(schemaSetter)
-		if !ok {
-			return ErrLifecycle
-		}
-		if err := setter.SetSchema(value, layer); err != nil {
+		if err := setSessionSchema(x.session, value, reg, layer); err != nil {
 			return err
 		}
 	}
@@ -806,12 +811,7 @@ func (x *Managed) ensureLocked(ctx context.Context) (*managedConn, error) {
 	}
 	if x.explicitSchema.Load() {
 		snap := x.ActiveSnapshot()
-		setter, ok := session.(schemaSetter)
-		if !ok {
-			_ = session.Close()
-			return nil, ErrLifecycle
-		}
-		if err := setter.SetSchema(snap.Schema, snap.Layer); err != nil {
+		if err := setSessionSchema(session, snap.Schema, snap.Registry, snap.Layer); err != nil {
 			_ = session.Close()
 			return nil, err
 		}
