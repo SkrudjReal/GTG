@@ -329,7 +329,7 @@ func decodeMessage(data []byte) *Message {
 	visitObjectFields(data, func(key, value []byte) {
 		k := string(key)
 		if attrs != nil {
-			if name, ok := attributeName(k); ok {
+			if name, ok := attributeName(key); ok {
 				v, ok := attributeValue(value, k == "chat" || k == "from")
 				if ok {
 					attrs[name] = v
@@ -593,7 +593,40 @@ func decodeFile(data []byte) *File {
 
 // The input has already passed json.Valid. Keep the public attribute map owned
 // and use encoding/json for escaped strings and compound values.
-func attributeName(key string) (string, bool) {
+func attributeName(raw []byte) (string, bool) {
+	// Keep common keys independent of the wire buffer without allocating
+	// a fresh copy for every message and nested user or chat.
+	switch string(raw) {
+	case "message_id":
+		return "message_id", true
+	case "date":
+		return "date", true
+	case "chat":
+		return "chat", true
+	case "from":
+		return "from", true
+	case "text":
+		return "text", true
+	case "id":
+		return "id", true
+	case "type":
+		return "type", true
+	case "is_bot":
+		return "is_bot", true
+	case "username":
+		return "username", true
+	case "first_name":
+		return "first_name", true
+	case "last_name":
+		return "last_name", true
+	case "title":
+		return "title", true
+	case "language_code":
+		return "language_code", true
+	case "entities":
+		return "entities", true
+	}
+	key := string(raw)
 	if !strings.ContainsRune(key, '\\') && utf8.ValidString(key) {
 		return key, true
 	}
@@ -622,7 +655,7 @@ func attributeValue(raw []byte, flatObject bool) (any, bool) {
 				if fields == nil {
 					return
 				}
-				name, ok := attributeName(string(key))
+				name, ok := attributeName(key)
 				if !ok {
 					fields = nil
 					return
