@@ -61,13 +61,16 @@ func Webhook(handler UpdateHandler, options ...WebhookOption) (http.Handler, err
 			return
 		}
 		body, bp, exceeded, err := readResponseBody(request.Body, value.maxBody)
-		defer putRespSlice(bp)
 		if err != nil || exceeded {
+			putRespSlice(bp)
 			writer.WriteHeader(http.StatusRequestEntityTooLarge)
 			return
 		}
 		var update Object
-		if json.Unmarshal(body, &update) != nil {
+		err = json.Unmarshal(body, &update)
+		// RawMessage owns its bytes. Release the body before user code runs.
+		putRespSlice(bp)
+		if err != nil {
 			writer.WriteHeader(http.StatusBadRequest)
 			return
 		}
