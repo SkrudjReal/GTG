@@ -110,7 +110,11 @@ func TestLargeFieldAndFollowingData(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := Encode(o)
+			appended, appendErr := EncodeTo(nil, o)
 			clear(src)
+			if appendErr != nil || !bytes.Equal(appended, want) {
+				t.Fatalf("nil destination %s %d: %v", name, n, appendErr)
+			}
 			if err != nil || !bytes.Equal(got, want) {
 				t.Fatalf("%s %d: %v", name, n, err)
 			}
