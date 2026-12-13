@@ -36,6 +36,18 @@ func fastDecodeUpdate(data []byte, dst *Update) bool {
 // reflection. Any unknown, nested complex, escaped, or null field returns
 // false without mutating dst so Result.Decode falls back to encoding/json.
 func fastDecodeMessage(data []byte, dst *Message) bool {
+	// encoding/json merges objects and writes through existing pointers.
+	// Keep the fast path only for fresh destinations of the fields we handle.
+	if dst.Chat != (Chat{}) || dst.From != nil || dst.SenderChat != nil || dst.ViaBot != nil ||
+		dst.Text != nil || dst.Caption != nil || dst.EditDate != nil || dst.MessageThreadID != nil ||
+		dst.MediaGroupID != nil || dst.AuthorSignature != nil || dst.EffectID != nil ||
+		dst.BusinessConnectionID != nil || dst.SenderTag != nil || dst.HasMediaSpoiler != nil ||
+		dst.HasProtectedContent != nil || dst.IsTopicMessage != nil || dst.IsAutomaticForward != nil ||
+		dst.IsFromOffline != nil || dst.IsPaidPost != nil || dst.ShowCaptionAboveMedia != nil ||
+		dst.PaidStarCount != nil || dst.SenderBoostCount != nil || dst.MigrateToChatID != nil ||
+		dst.MigrateFromChatID != nil {
+		return false
+	}
 	return decodeSimpleMessage(data, dst, nil)
 }
 
@@ -109,19 +121,6 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 		hasMigrateFromChatID      bool
 		migrateFromChatID         int64
 	)
-	if dst != nil {
-		chat = dst.Chat
-		if dst.From != nil {
-			from = *dst.From
-		}
-		if dst.SenderChat != nil {
-			senderChat = *dst.SenderChat
-		}
-		if dst.ViaBot != nil {
-			viaBot = *dst.ViaBot
-		}
-	}
-
 	if i < n && data[i] == '}' {
 		return update == nil && skipJSONSpace(data, i+1) == n
 	}
@@ -334,11 +333,17 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 
 	var fields *messageFields
 	if update != nil {
-		m := new(struct {
-			Message
-			messageFields
-		})
-		dst, fields = &m.Message, &m.messageFields
+		// Keep entity lists (including URLs) independent of retained text and
+		// sender pointers. Plain messages can still share one allocation.
+		if hasFrom && hasText && entities == nil && captionEntities == nil {
+			m := new(struct {
+				Message
+				messageFields
+			})
+			dst, fields = &m.Message, &m.messageFields
+		} else {
+			dst = new(Message)
+		}
 		update.Message = dst
 	}
 	if hasMessageID {
@@ -366,9 +371,6 @@ func decodeSimpleMessage(data []byte, dst *Message, update *Update) bool {
 	} else if hasFrom {
 		u := from
 		dst.From = &u
-	} else if hasText && fields != nil {
-		fields.text = text
-		dst.Text = &fields.text
 	} else if hasText {
 		s := text
 		dst.Text = &s
@@ -537,8 +539,11 @@ func scanEntities(data []byte, i int) (*[]MessageEntity, int, bool) {
 }
 
 func fastDecodeChat(data []byte, dst *Chat) bool {
+	if *dst != (Chat{}) {
+		return false
+	}
 	i := skipJSONSpace(data, 0)
-	staged := *dst
+	var staged Chat
 	end, ok := fastDecodeChatAt(data, i, &staged)
 	if !ok || skipJSONSpace(data, end) != len(data) {
 		return false
@@ -663,8 +668,11 @@ func fastDecodeChatAt(data []byte, i int, dst *Chat) (int, bool) {
 }
 
 func fastDecodeUser(data []byte, dst *User) bool {
+	if *dst != (User{}) {
+		return false
+	}
 	i := skipJSONSpace(data, 0)
-	staged := *dst
+	var staged User
 	end, ok := fastDecodeUserAt(data, i, &staged, nil)
 	if !ok || skipJSONSpace(data, end) != len(data) {
 		return false
