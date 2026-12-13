@@ -4,7 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"sync"
+	"time"
 
 	"github.com/i-execute/GTG/internal/sched"
 	"github.com/i-execute/GTG/schema"
@@ -15,25 +15,52 @@ const EnvRefreshMTProtoCron = "GTG_SCHEMA_REFRESH_MTPROTO_CRON"
 
 type schemaSyncTarget interface {
 	SetSchema(*tl.Schema, int) error
+	applyResolved(*schema.Accepted, bool) (*schema.Accepted, error)
 	SyncSchema(context.Context, schema.ResolveOptions) (*schema.Accepted, error)
 }
 
-func defaultRefreshLoader() (*schema.Loader, error) {
+// Scheduled clients share the default cache. Serialize a refresh batch and
+// reuse only the loader's accepted revision, never a client's private schema.
+var scheduled struct {
+	operationMutex
+	dir    string
+	loader *schema.Loader
+	last   time.Time
+}
+
+func refreshDefault(ctx context.Context, target schemaSyncTarget) error {
+	if err := scheduled.LockContext(ctx); err != nil {
+		return err
+	}
+	defer scheduled.Unlock()
 	dir, err := os.UserCacheDir()
 	if err != nil || !filepath.IsAbs(dir) {
 		// Avoid sharing a predictable cache in a world-writable temp directory.
-		return schema.NewLoader(schema.LoaderOptions{Mode: schema.ModePinned})
+		return nil
 	}
-	store, err := schema.NewDesktop(schema.DesktopOptions{Dir: filepath.Join(dir, "gtg", "schema")})
-	if err != nil {
-		return nil, err
+	if scheduled.loader == nil || scheduled.dir != dir {
+		store, err := schema.NewDesktop(schema.DesktopOptions{Dir: filepath.Join(dir, "gtg", "schema")})
+		if err != nil {
+			return err
+		}
+		loader, err := schema.NewLoader(schema.LoaderOptions{Mode: schema.ModeTrack, Store: store})
+		if err != nil {
+			return err
+		}
+		scheduled.dir, scheduled.loader, scheduled.last = dir, loader, time.Time{}
 	}
-	return schema.NewLoader(schema.LoaderOptions{Mode: schema.ModeTrack, Store: store})
+	if time.Since(scheduled.last) < time.Minute {
+		_, err := target.applyResolved(scheduled.loader.Current(), false)
+		return err
+	}
+	active, err := scheduled.loader.Apply(ctx, target)
+	if err == nil && active.Registry == scheduled.loader.Current().Registry {
+		scheduled.last = time.Now()
+	}
+	return err
 }
 
 func schemaRefreshOnce(config Config, target schemaSyncTarget) func(context.Context) error {
-	// Preserve the last accepted schema between scheduled refreshes.
-	defaultLoader := sync.OnceValues(defaultRefreshLoader)
 	return func(ctx context.Context) error {
 		if config.SchemaLoader != nil {
 			_, err := config.SchemaLoader.Apply(ctx, target)
@@ -43,12 +70,7 @@ func schemaRefreshOnce(config Config, target schemaSyncTarget) func(context.Cont
 			_, err := target.SyncSchema(ctx, *config.Schema)
 			return err
 		}
-		loader, err := defaultLoader()
-		if err != nil {
-			return err
-		}
-		_, err = loader.Apply(ctx, target)
-		return err
+		return refreshDefault(ctx, target)
 	}
 }
 

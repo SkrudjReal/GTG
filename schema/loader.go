@@ -13,6 +13,23 @@ import (
 
 type Target interface{ SetSchema(*tl.Schema, int) error }
 
+// Update carries a validated schema and its matching registry. Only the
+// resolver and loader construct updates. SetSchema remains the explicit
+// replacement API for callers supplying their own schema.
+type Update struct {
+	candidate  *Accepted
+	allowLower bool
+}
+
+// Candidate returns the resolved schema and whether a downgrade was requested.
+func (u Update) Candidate() (*Accepted, bool) { return u.candidate, u.allowLower }
+
+// Compiled targets compare against their active snapshot under the same lock
+// that publishes a replacement. Legacy targets still receive SetSchema.
+type compiledTarget interface {
+	ApplySchemaUpdate(Update) (*Accepted, error)
+}
+
 type LoaderOptions struct {
 	Mode       Mode
 	Store      *DesktopStore
@@ -72,7 +89,7 @@ func (x *Loader) Apply(ctx context.Context, target Target) (*Accepted, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	accepted := copyAccepted(x.current.Load())
+	var accepted *Accepted
 	var fetched *DesktopBundle
 	if x.mode != ModePinned {
 		var candidate *Accepted
@@ -101,13 +118,26 @@ func (x *Loader) Apply(ctx context.Context, target Target) (*Accepted, error) {
 		if err == nil && candidate != nil {
 			accepted = candidate
 		} else if err != nil {
+			accepted = copyAccepted(x.current.Load())
 			accepted.Report.Warnings = append(accepted.Report.Warnings, "keeping last accepted schema: "+err.Error())
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := target.SetSchema(accepted.Schema, accepted.Layer); err != nil {
+	if accepted == nil {
+		accepted = copyAccepted(x.current.Load())
+	}
+	if t, ok := target.(compiledTarget); ok {
+		active, err := t.ApplySchemaUpdate(Update{accepted, x.validation.AllowLower})
+		if err != nil {
+			return nil, err
+		}
+		if active != accepted {
+			// A target's private revision must never become another client's fallback.
+			return active, nil
+		}
+	} else if err := target.SetSchema(accepted.Schema, accepted.Layer); err != nil {
 		return nil, err
 	}
 	if fetched != nil {
@@ -115,8 +145,11 @@ func (x *Loader) Apply(ctx context.Context, target Target) (*Accepted, error) {
 			accepted.Report.Warnings = append(accepted.Report.Warnings, "accepted schema could not be cached: "+err.Error())
 		}
 	}
-	x.current.Store(copyAccepted(accepted))
-	return copyAccepted(accepted), nil
+	// Do not accumulate transient warnings or replace state on fallback.
+	if fetched != nil || accepted.Registry != x.current.Load().Registry {
+		x.current.Store(copyAccepted(accepted))
+	}
+	return accepted, nil
 }
 
 func (x *Loader) validate(ctx context.Context, bundle DesktopBundle, cached bool) (*Accepted, error) {
@@ -131,8 +164,16 @@ func (x *Loader) validate(ctx context.Context, bundle DesktopBundle, cached bool
 	if err != nil {
 		return nil, err
 	}
-	if active := x.current.Load(); active != nil && bundle.Meta.Layer < active.Layer && !opts.AllowLower {
+	active := x.current.Load()
+	if bundle.Meta.Layer < active.Layer && !opts.AllowLower {
 		return nil, fmt.Errorf("%w: refusing layer downgrade", ErrValidate)
+	}
+	// FetchCandidate computes both digests and Load verifies them. Keep the
+	// compiled registry when only transport metadata (ETag, time) changed.
+	if active.Layer == bundle.Meta.Layer && active.Meta.Files != nil &&
+		active.Meta.Files["api.tl"].SHA256 == bundle.Meta.Files["api.tl"].SHA256 &&
+		active.Meta.Files["mtproto.tl"].SHA256 == bundle.Meta.Files["mtproto.tl"].SHA256 {
+		return &Accepted{Schema: active.Schema, Registry: active.Registry, Layer: active.Layer, Report: report, Meta: bundle.Meta}, nil
 	}
 	merged, err := Merge(parsed, Builtin())
 	if err != nil {

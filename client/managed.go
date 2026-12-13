@@ -203,13 +203,32 @@ func (x *Managed) SyncSchema(ctx context.Context, opts schema.ResolveOptions) (*
 	if err != nil {
 		return nil, err
 	}
-	if accepted.Schema == nil || accepted.Registry == nil || accepted.Layer <= 0 {
+	return x.applyResolved(accepted, opts.AllowLower || opts.Validate.AllowLower)
+}
+
+// ApplySchemaUpdate accepts a compiled revision from schema.Loader.
+func (x *Managed) ApplySchemaUpdate(update schema.Update) (*schema.Accepted, error) {
+	return x.applyResolved(update.Candidate())
+}
+
+func (x *Managed) applyResolved(a *schema.Accepted, allowLower bool) (*schema.Accepted, error) {
+	if x == nil || x.closed.Load() || a == nil || a.Schema == nil || a.Registry == nil || a.Layer <= 0 {
 		return nil, ErrLifecycle
 	}
-	if err := x.setCompiledSchema(accepted.Schema, accepted.Registry, accepted.Layer); err != nil {
+	if kept := x.ActiveSnapshot().keep(a, allowLower); kept != nil {
+		return kept, nil
+	}
+	if !x.mu.TryLock() {
+		return nil, ErrSchemaBusy
+	}
+	defer x.mu.Unlock()
+	if kept := x.ActiveSnapshot().keep(a, allowLower); kept != nil {
+		return kept, nil
+	}
+	if err := x.installLocked(a.Schema, a.Registry, a.Layer); err != nil {
 		return nil, err
 	}
-	return accepted, nil
+	return a, nil
 }
 
 // SetSchema compiles value before touching the client, requires an idle client
@@ -227,10 +246,17 @@ func (x *Managed) SetSchema(value *tl.Schema, layer int) error {
 }
 
 func (x *Managed) setCompiledSchema(value *tl.Schema, reg *tlpack.Registry, layer int) error {
+	if x == nil || value == nil || reg == nil || layer <= 0 {
+		return ErrLifecycle
+	}
 	if !x.mu.TryLock() {
 		return ErrSchemaBusy
 	}
 	defer x.mu.Unlock()
+	return x.installLocked(value, reg, layer)
+}
+
+func (x *Managed) installLocked(value *tl.Schema, reg *tlpack.Registry, layer int) error {
 	if x.closed.Load() {
 		return ErrLifecycle
 	}

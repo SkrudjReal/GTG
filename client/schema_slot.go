@@ -91,6 +91,11 @@ func (x *Client) publishSnapshot(value *tl.Schema, reg *tlpack.Registry, layer i
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	x.publishLocked(value, reg, layer)
+	return nil
+}
+
+func (x *Client) publishLocked(value *tl.Schema, reg *tlpack.Registry, layer int) {
 	var nextEpoch uint64 = 1
 	if prev := x.snapshot.Load(); prev != nil {
 		nextEpoch = prev.Epoch + 1
@@ -102,25 +107,55 @@ func (x *Client) publishSnapshot(value *tl.Schema, reg *tlpack.Registry, layer i
 		Epoch:    nextEpoch,
 	})
 	x.initialized = false
-	return nil
 }
 
-// SyncSchema resolves (fetches/loads/validates/merges/compiles) the Telegram
-// schema according to opts and atomically hot-swaps a new SchemaSnapshot onto
-// the client, forcing the next RPC to re-send invokeWithLayer.
+// A fallback must never displace a custom schema, even at the same layer.
+// A validated desktop schema can extend the builtin layer on initial load.
+func (s *SchemaSnapshot) keep(a *schema.Accepted, allowLower bool) *schema.Accepted {
+	if a.Layer > s.Layer || (allowLower && a.Layer < s.Layer) {
+		return nil
+	}
+	if a.Layer == s.Layer {
+		if a.Registry == s.Registry {
+			return a
+		}
+		if s.Schema == schema.Builtin() && a.Schema != schema.Builtin() {
+			return nil
+		}
+	}
+	return &schema.Accepted{Schema: s.Schema, Registry: s.Registry, Layer: s.Layer,
+		Report: schema.Report{Layer: s.Layer, Source: "active", Warnings: append(a.Report.Warnings, "kept active schema")}}
+}
+
+// ApplySchemaUpdate accepts a compiled revision from schema.Loader.
+func (x *Client) ApplySchemaUpdate(update schema.Update) (*schema.Accepted, error) {
+	return x.applyResolved(update.Candidate())
+}
+
+func (x *Client) applyResolved(a *schema.Accepted, allowLower bool) (*schema.Accepted, error) {
+	if x == nil || a == nil || a.Schema == nil || a.Registry == nil || a.Layer <= 0 {
+		return nil, ErrRPC
+	}
+	if kept := x.ActiveSnapshot().keep(a, allowLower); kept != nil {
+		return kept, nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if kept := x.ActiveSnapshot().keep(a, allowLower); kept != nil {
+		return kept, nil
+	}
+	x.publishLocked(a.Schema, a.Registry, a.Layer)
+	return a, nil
+}
+
+// SyncSchema resolves and installs a newer schema. AllowLower permits rollback.
 func (x *Client) SyncSchema(ctx context.Context, opts schema.ResolveOptions) (*schema.Accepted, error) {
 	if x == nil || ctx == nil {
 		return nil, ErrRPC
 	}
-	accepted, err := schema.Resolve(ctx, opts)
+	a, err := schema.Resolve(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
-	if accepted.Schema == nil || accepted.Registry == nil || accepted.Layer <= 0 {
-		return nil, ErrRPC
-	}
-	if err := x.publishSnapshot(accepted.Schema, accepted.Registry, accepted.Layer); err != nil {
-		return nil, err
-	}
-	return accepted, nil
+	return x.applyResolved(a, opts.AllowLower || opts.Validate.AllowLower)
 }
