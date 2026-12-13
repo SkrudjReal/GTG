@@ -1,0 +1,767 @@
+package botapi
+
+import (
+	"strconv"
+	"unicode/utf8"
+)
+
+// fastDecodeMessage decodes common Bot API Message JSON payloads without
+// reflection. Any unknown, nested complex, escaped, or null field returns
+// false without mutating dst so Result.Decode falls back to encoding/json.
+func fastDecodeMessage(data []byte, dst *Message) bool {
+	n := len(data)
+	i := skipJSONSpace(data, 0)
+	if i >= n || data[i] != '{' {
+		return false
+	}
+	i = skipJSONSpace(data, i+1)
+
+	var (
+		hasMessageID          bool
+		messageID             int64
+		hasDate               bool
+		date                  int64
+		hasChat               bool
+		chat                  = dst.Chat
+		hasFrom               bool
+		from                  User
+		hasSenderChat         bool
+		senderChat            Chat
+		hasViaBot             bool
+		viaBot                User
+		hasText               bool
+		text                  string
+		hasCaption            bool
+		caption               string
+		hasEditDate           bool
+		editDate              int64
+		hasThreadID           bool
+		threadID              int64
+		hasMediaGroupID       bool
+		mediaGroupID          string
+		hasAuthorSig          bool
+		authorSig             string
+		hasEffectID           bool
+		effectID              string
+		hasBusinessConnID     bool
+		businessConnID        string
+		hasSenderTag          bool
+		senderTag             string
+		hasMediaSpoiler       bool
+		mediaSpoiler          bool
+		hasProtectedContent   bool
+		protectedContent      bool
+		hasIsTopicMessage     bool
+		isTopicMessage        bool
+		hasIsAutomaticForward bool
+		isAutomaticForward    bool
+		hasIsFromOffline      bool
+		isFromOffline         bool
+		hasIsPaidPost         bool
+		isPaidPost            bool
+		hasShowCaptionAbove   bool
+		showCaptionAbove      bool
+		hasPaidStarCount      bool
+		paidStarCount         int64
+		hasSenderBoostCount   bool
+		senderBoostCount      int64
+		hasMigrateToChatID    bool
+		migrateToChatID       int64
+		hasMigrateFromChatID  bool
+		migrateFromChatID     int64
+	)
+	if dst.From != nil {
+		from = *dst.From
+	}
+	if dst.SenderChat != nil {
+		senderChat = *dst.SenderChat
+	}
+	if dst.ViaBot != nil {
+		viaBot = *dst.ViaBot
+	}
+
+	if i < n && data[i] == '}' {
+		return skipJSONSpace(data, i+1) == n
+	}
+
+	for {
+		key, next, ok := scanPlainJSONString(data, i)
+		if !ok {
+			return false
+		}
+		i = skipJSONSpace(data, next)
+		if i >= n || data[i] != ':' {
+			return false
+		}
+		i = skipJSONSpace(data, i+1)
+		if i >= n {
+			return false
+		}
+		switch string(key) {
+		case "message_id":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			messageID, hasMessageID, i = v, true, end
+		case "date":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			date, hasDate, i = v, true, end
+		case "chat":
+			end, ok := fastDecodeChatAt(data, i, &chat)
+			if !ok {
+				return false
+			}
+			hasChat, i = true, end
+		case "from":
+			end, ok := fastDecodeUserAt(data, i, &from)
+			if !ok {
+				return false
+			}
+			hasFrom, i = true, end
+		case "sender_chat":
+			end, ok := fastDecodeChatAt(data, i, &senderChat)
+			if !ok {
+				return false
+			}
+			hasSenderChat, i = true, end
+		case "via_bot":
+			end, ok := fastDecodeUserAt(data, i, &viaBot)
+			if !ok {
+				return false
+			}
+			hasViaBot, i = true, end
+		case "text":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return false
+			}
+			text, hasText, i = string(v), true, end
+		case "caption":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return false
+			}
+			caption, hasCaption, i = string(v), true, end
+		case "edit_date":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			editDate, hasEditDate, i = v, true, end
+		case "message_thread_id":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			threadID, hasThreadID, i = v, true, end
+		case "media_group_id":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return false
+			}
+			mediaGroupID, hasMediaGroupID, i = string(v), true, end
+		case "author_signature":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return false
+			}
+			authorSig, hasAuthorSig, i = string(v), true, end
+		case "effect_id":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return false
+			}
+			effectID, hasEffectID, i = string(v), true, end
+		case "business_connection_id":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return false
+			}
+			businessConnID, hasBusinessConnID, i = string(v), true, end
+		case "sender_tag":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return false
+			}
+			senderTag, hasSenderTag, i = string(v), true, end
+		case "has_media_spoiler":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return false
+			}
+			mediaSpoiler, hasMediaSpoiler, i = v, true, end
+		case "has_protected_content":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return false
+			}
+			protectedContent, hasProtectedContent, i = v, true, end
+		case "is_topic_message":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return false
+			}
+			isTopicMessage, hasIsTopicMessage, i = v, true, end
+		case "is_automatic_forward":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return false
+			}
+			isAutomaticForward, hasIsAutomaticForward, i = v, true, end
+		case "is_from_offline":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return false
+			}
+			isFromOffline, hasIsFromOffline, i = v, true, end
+		case "is_paid_post":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return false
+			}
+			isPaidPost, hasIsPaidPost, i = v, true, end
+		case "show_caption_above_media":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return false
+			}
+			showCaptionAbove, hasShowCaptionAbove, i = v, true, end
+		case "paid_star_count":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			paidStarCount, hasPaidStarCount, i = v, true, end
+		case "sender_boost_count":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			senderBoostCount, hasSenderBoostCount, i = v, true, end
+		case "migrate_to_chat_id":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			migrateToChatID, hasMigrateToChatID, i = v, true, end
+		case "migrate_from_chat_id":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return false
+			}
+			migrateFromChatID, hasMigrateFromChatID, i = v, true, end
+		default:
+			return false
+		}
+		i = skipJSONSpace(data, i)
+		if i >= n {
+			return false
+		}
+		if data[i] == ',' {
+			i = skipJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			if skipJSONSpace(data, i+1) != n {
+				return false
+			}
+			break
+		}
+		return false
+	}
+
+	if hasMessageID {
+		dst.MessageID = messageID
+	}
+	if hasDate {
+		dst.Date = date
+	}
+	if hasChat {
+		dst.Chat = chat
+	}
+	if hasFrom {
+		u := from
+		dst.From = &u
+	}
+	if hasSenderChat {
+		c := senderChat
+		dst.SenderChat = &c
+	}
+	if hasViaBot {
+		u := viaBot
+		dst.ViaBot = &u
+	}
+	if hasText {
+		s := text
+		dst.Text = &s
+	}
+	if hasCaption {
+		s := caption
+		dst.Caption = &s
+	}
+	if hasEditDate {
+		v := editDate
+		dst.EditDate = &v
+	}
+	if hasThreadID {
+		v := threadID
+		dst.MessageThreadID = &v
+	}
+	if hasMediaGroupID {
+		s := mediaGroupID
+		dst.MediaGroupID = &s
+	}
+	if hasAuthorSig {
+		s := authorSig
+		dst.AuthorSignature = &s
+	}
+	if hasEffectID {
+		s := effectID
+		dst.EffectID = &s
+	}
+	if hasBusinessConnID {
+		s := businessConnID
+		dst.BusinessConnectionID = &s
+	}
+	if hasSenderTag {
+		s := senderTag
+		dst.SenderTag = &s
+	}
+	if hasMediaSpoiler {
+		v := mediaSpoiler
+		dst.HasMediaSpoiler = &v
+	}
+	if hasProtectedContent {
+		v := protectedContent
+		dst.HasProtectedContent = &v
+	}
+	if hasIsTopicMessage {
+		v := isTopicMessage
+		dst.IsTopicMessage = &v
+	}
+	if hasIsAutomaticForward {
+		v := isAutomaticForward
+		dst.IsAutomaticForward = &v
+	}
+	if hasIsFromOffline {
+		v := isFromOffline
+		dst.IsFromOffline = &v
+	}
+	if hasIsPaidPost {
+		v := isPaidPost
+		dst.IsPaidPost = &v
+	}
+	if hasShowCaptionAbove {
+		v := showCaptionAbove
+		dst.ShowCaptionAboveMedia = &v
+	}
+	if hasPaidStarCount {
+		v := paidStarCount
+		dst.PaidStarCount = &v
+	}
+	if hasSenderBoostCount {
+		v := senderBoostCount
+		dst.SenderBoostCount = &v
+	}
+	if hasMigrateToChatID {
+		v := migrateToChatID
+		dst.MigrateToChatID = &v
+	}
+	if hasMigrateFromChatID {
+		v := migrateFromChatID
+		dst.MigrateFromChatID = &v
+	}
+	return true
+}
+
+func fastDecodeChat(data []byte, dst *Chat) bool {
+	i := skipJSONSpace(data, 0)
+	staged := *dst
+	end, ok := fastDecodeChatAt(data, i, &staged)
+	if !ok || skipJSONSpace(data, end) != len(data) {
+		return false
+	}
+	*dst = staged
+	return true
+}
+
+func fastDecodeChatAt(data []byte, i int, dst *Chat) (int, bool) {
+	n := len(data)
+	if i >= n || data[i] != '{' {
+		return 0, false
+	}
+	i = skipJSONSpace(data, i+1)
+	if i < n && data[i] == '}' {
+		return i + 1, true
+	}
+	for {
+		key, next, ok := scanPlainJSONString(data, i)
+		if !ok {
+			return 0, false
+		}
+		i = skipJSONSpace(data, next)
+		if i >= n || data[i] != ':' {
+			return 0, false
+		}
+		i = skipJSONSpace(data, i+1)
+		if i >= n {
+			return 0, false
+		}
+		switch string(key) {
+		case "id":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return 0, false
+			}
+			dst.ID, i = v, end
+		case "type":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			dst.Type, i = string(v), end
+		case "title":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			s := string(v)
+			dst.Title, i = &s, end
+		case "username":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			s := string(v)
+			dst.Username, i = &s, end
+		case "first_name":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			s := string(v)
+			dst.FirstName, i = &s, end
+		case "last_name":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			s := string(v)
+			dst.LastName, i = &s, end
+		case "is_forum":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return 0, false
+			}
+			b := v
+			dst.IsForum, i = &b, end
+		case "is_direct_messages":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return 0, false
+			}
+			b := v
+			dst.IsDirectMessages, i = &b, end
+		default:
+			return 0, false
+		}
+		i = skipJSONSpace(data, i)
+		if i >= n {
+			return 0, false
+		}
+		if data[i] == ',' {
+			i = skipJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			return i + 1, true
+		}
+		return 0, false
+	}
+}
+
+func fastDecodeUser(data []byte, dst *User) bool {
+	i := skipJSONSpace(data, 0)
+	staged := *dst
+	end, ok := fastDecodeUserAt(data, i, &staged)
+	if !ok || skipJSONSpace(data, end) != len(data) {
+		return false
+	}
+	*dst = staged
+	return true
+}
+
+func fastDecodeUserAt(data []byte, i int, dst *User) (int, bool) {
+	n := len(data)
+	if i >= n || data[i] != '{' {
+		return 0, false
+	}
+	i = skipJSONSpace(data, i+1)
+	if i < n && data[i] == '}' {
+		return i + 1, true
+	}
+	for {
+		key, next, ok := scanPlainJSONString(data, i)
+		if !ok {
+			return 0, false
+		}
+		i = skipJSONSpace(data, next)
+		if i >= n || data[i] != ':' {
+			return 0, false
+		}
+		i = skipJSONSpace(data, i+1)
+		if i >= n {
+			return 0, false
+		}
+		switch string(key) {
+		case "id":
+			v, end, ok := scanJSONInt64(data, i)
+			if !ok {
+				return 0, false
+			}
+			dst.ID, i = v, end
+		case "is_bot":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return 0, false
+			}
+			dst.IsBot, i = v, end
+		case "first_name":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			dst.FirstName, i = string(v), end
+		case "last_name":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			s := string(v)
+			dst.LastName, i = &s, end
+		case "username":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			s := string(v)
+			dst.Username, i = &s, end
+		case "language_code":
+			v, end, ok := scanPlainJSONString(data, i)
+			if !ok {
+				return 0, false
+			}
+			s := string(v)
+			dst.LanguageCode, i = &s, end
+		case "is_premium":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return 0, false
+			}
+			b := v
+			dst.IsPremium, i = &b, end
+		case "added_to_attachment_menu":
+			v, end, ok := scanJSONBool(data, i)
+			if !ok {
+				return 0, false
+			}
+			b := v
+			dst.AddedToAttachmentMenu, i = &b, end
+		default:
+			return 0, false
+		}
+		i = skipJSONSpace(data, i)
+		if i >= n {
+			return 0, false
+		}
+		if data[i] == ',' {
+			i = skipJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			return i + 1, true
+		}
+		return 0, false
+	}
+}
+
+func scanPlainJSONString(data []byte, i int) ([]byte, int, bool) {
+	n := len(data)
+	if i >= n || data[i] != '"' {
+		return nil, 0, false
+	}
+	start := i + 1
+	i = start
+	hasHigh := false
+	for i < n {
+		c := data[i]
+		if c == '"' {
+			raw := data[start:i]
+			if hasHigh && !utf8.Valid(raw) {
+				return nil, 0, false
+			}
+			return raw, i + 1, true
+		}
+		if c == '\\' || c < 0x20 {
+			return nil, 0, false
+		}
+		if c >= utf8.RuneSelf {
+			hasHigh = true
+		}
+		i++
+	}
+	return nil, 0, false
+}
+
+func scanJSONInt64(data []byte, i int) (int64, int, bool) {
+	n := len(data)
+	if i >= n {
+		return 0, 0, false
+	}
+	start := i
+	if data[i] == '-' {
+		i++
+		if i >= n {
+			return 0, 0, false
+		}
+	}
+	if data[i] == '0' {
+		i++
+		if i < n && data[i] >= '0' && data[i] <= '9' {
+			return 0, 0, false
+		}
+	} else if data[i] >= '1' && data[i] <= '9' {
+		i++
+		for i < n && data[i] >= '0' && data[i] <= '9' {
+			i++
+		}
+	} else {
+		return 0, 0, false
+	}
+	if i < n && (data[i] == '.' || data[i] == 'e' || data[i] == 'E') {
+		return 0, 0, false
+	}
+	digits := i - start
+	if data[start] != '-' && digits <= 18 {
+		var v int64
+		for p := start; p < i; p++ {
+			v = v*10 + int64(data[p]-'0')
+		}
+		return v, i, true
+	}
+	v, err := strconv.ParseInt(string(data[start:i]), 10, 64)
+	if err != nil {
+		return 0, 0, false
+	}
+	return v, i, true
+}
+
+func scanJSONBool(data []byte, i int) (bool, int, bool) {
+	n := len(data)
+	if i+4 <= n && data[i] == 't' && data[i+1] == 'r' && data[i+2] == 'u' && data[i+3] == 'e' {
+		return true, i + 4, true
+	}
+	if i+5 <= n && data[i] == 'f' && data[i+1] == 'a' && data[i+2] == 'l' && data[i+3] == 's' && data[i+4] == 'e' {
+		return false, i + 5, true
+	}
+	return false, 0, false
+}
+
+// encodeSmallFlatParams encodes small flat JSON requests on a 256-byte stack
+// buffer to avoid sync.Pool contention under high worker concurrency.
+// Returns handled=false when a value requires JSON escaping or exceeds 256 B.
+func encodeSmallFlatParams(params Params, keys []string, limit int64) ([]byte, bool, error) {
+	var stack [256]byte
+	b := append(stack[:0], '{')
+	for i, k := range keys {
+		if i != 0 {
+			b = append(b, ',')
+		}
+		if len(b)+len(k)+4 > len(stack) {
+			clear(b)
+			return nil, false, nil
+		}
+		b = append(b, '"')
+		b = append(b, k...)
+		b = append(b, '"', ':')
+		switch v := params[k].(type) {
+		case string:
+			if int64(len(v)) > limit-int64(len(b)) {
+				clear(b)
+				return nil, true, ErrLimit
+			}
+			if len(b)+len(v)+3 > len(stack) || !isPlainJSONString(v) {
+				clear(b)
+				return nil, false, nil
+			}
+			b = append(b, '"')
+			b = append(b, v...)
+			b = append(b, '"')
+		case int:
+			if len(b)+22 > len(stack) {
+				clear(b)
+				return nil, false, nil
+			}
+			b = strconv.AppendInt(b, int64(v), 10)
+		case int32:
+			if len(b)+13 > len(stack) {
+				clear(b)
+				return nil, false, nil
+			}
+			b = strconv.AppendInt(b, int64(v), 10)
+		case int64:
+			if len(b)+22 > len(stack) {
+				clear(b)
+				return nil, false, nil
+			}
+			b = strconv.AppendInt(b, v, 10)
+		case bool:
+			if len(b)+6 > len(stack) {
+				clear(b)
+				return nil, false, nil
+			}
+			b = strconv.AppendBool(b, v)
+		case nil:
+			if len(b)+5 > len(stack) {
+				clear(b)
+				return nil, false, nil
+			}
+			b = append(b, "null"...)
+		}
+		if int64(len(b)) >= limit {
+			clear(b)
+			return nil, true, ErrLimit
+		}
+	}
+	b = append(b, '}')
+	if int64(len(b)) > limit {
+		clear(b)
+		return nil, true, ErrLimit
+	}
+	out := make([]byte, len(b))
+	copy(out, b)
+	clear(b)
+	return out, true, nil
+}
+
+func isPlainJSONString(value string) bool {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(value[i:])
+			if (r != utf8.RuneError || size > 1) && r != '\u2028' && r != '\u2029' {
+				i += size - 1
+				continue
+			}
+			return false
+		}
+		if c < 0x20 || c == '"' || c == '\\' || c == '&' || c == '<' || c == '>' {
+			return false
+		}
+	}
+	return true
+}

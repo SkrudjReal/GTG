@@ -1,0 +1,49 @@
+//go:build windows
+
+package vault
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+var filePathLocks sync.Map
+
+func filePathMutex(path string) *sync.Mutex {
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	actual, _ := filePathLocks.LoadOrStore(key, &sync.Mutex{})
+	return actual.(*sync.Mutex)
+}
+
+func withFileLock(path string, exclusive bool, fn func() error) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	mu := filePathMutex(path)
+	mu.Lock()
+	defer mu.Unlock()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			_ = lock.Close()
+			defer os.Remove(path + ".lock")
+			return fn()
+		}
+		retryable := errors.Is(err, os.ErrExist) || errors.Is(err, os.ErrPermission)
+		if !retryable || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func syncDirectory(path string) error {
+	return nil
+}
