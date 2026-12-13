@@ -283,9 +283,19 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 	if hasChat {
 		dst.Chat = chat
 	}
-	if hasFrom {
+	if hasFrom && hasText {
+		// Both pointer fields are owned by this message.
+		fields := &struct {
+			from User
+			text string
+		}{from, text}
+		dst.From, dst.Text = &fields.from, &fields.text
+	} else if hasFrom {
 		u := from
 		dst.From = &u
+	} else if hasText {
+		s := text
+		dst.Text = &s
 	}
 	if hasSenderChat {
 		c := senderChat
@@ -294,10 +304,6 @@ func fastDecodeMessage(data []byte, dst *Message) bool {
 	if hasViaBot {
 		u := viaBot
 		dst.ViaBot = &u
-	}
-	if hasText {
-		s := text
-		dst.Text = &s
 	}
 	if hasCaption {
 		s := caption
@@ -390,6 +396,8 @@ func fastDecodeChat(data []byte, dst *Chat) bool {
 }
 
 func fastDecodeChatAt(data []byte, i int, dst *Chat) (int, bool) {
+	type chatNames struct{ first, username string }
+	var names *chatNames
 	n := len(data)
 	if i >= n || data[i] != '{' {
 		return 0, false
@@ -423,7 +431,19 @@ func fastDecodeChatAt(data []byte, i int, dst *Chat) (int, bool) {
 			if !ok {
 				return 0, false
 			}
-			dst.Type, i = string(v), end
+			switch string(v) {
+			case "private":
+				dst.Type = "private"
+			case "group":
+				dst.Type = "group"
+			case "supergroup":
+				dst.Type = "supergroup"
+			case "channel":
+				dst.Type = "channel"
+			default:
+				dst.Type = string(v)
+			}
+			i = end
 		case "title":
 			v, end, ok := scanPlainJSONString(data, i)
 			if !ok {
@@ -436,15 +456,21 @@ func fastDecodeChatAt(data []byte, i int, dst *Chat) (int, bool) {
 			if !ok {
 				return 0, false
 			}
-			s := string(v)
-			dst.Username, i = &s, end
+			if names == nil {
+				names = new(chatNames)
+			}
+			names.username = string(v)
+			dst.Username, i = &names.username, end
 		case "first_name":
 			v, end, ok := scanPlainJSONString(data, i)
 			if !ok {
 				return 0, false
 			}
-			s := string(v)
-			dst.FirstName, i = &s, end
+			if names == nil {
+				names = new(chatNames)
+			}
+			names.first = string(v)
+			dst.FirstName, i = &names.first, end
 		case "last_name":
 			v, end, ok := scanPlainJSONString(data, i)
 			if !ok {
