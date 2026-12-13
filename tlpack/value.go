@@ -342,7 +342,7 @@ func (o *Object) Field(name string) (Value, bool) {
 	if o == nil || o.plan == nil {
 		return Value{}, false
 	}
-	index, ok := o.plan.names[name]
+	index, ok := o.plan.FieldIndex(name)
 	if !ok {
 		return Value{}, false
 	}
@@ -353,7 +353,7 @@ func (o *Object) Set(name string, value Value) bool {
 	if o == nil || o.plan == nil {
 		return false
 	}
-	index, ok := o.plan.names[name]
+	index, ok := o.plan.FieldIndex(name)
 	if !ok {
 		return false
 	}

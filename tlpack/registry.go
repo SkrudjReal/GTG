@@ -30,10 +30,9 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 		return nil, ErrSchema
 	}
 	decls := input
-	var reg *Registry
+	reg := newRegistry(len(decls))
 	for {
-		reg = buildRegistry(decls)
-		if reg == nil {
+		if !reg.indexDeclarations(decls) {
 			return nil, ErrSchema
 		}
 		var kept []tl.Declaration
@@ -58,6 +57,13 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 		if len(kept) == 0 {
 			return nil, ErrSchema
 		}
+		// Reuse the unpublished tables and plans while pruning unresolved
+		// declarations. Rebuild all indexes because result cardinality can change.
+		clear(reg.byName)
+		clear(reg.resultSolo)
+		clear(reg.ctorTable)
+		clear(reg.plans[len(kept):])
+		reg.plans = reg.plans[:len(kept)]
 		decls = kept
 	}
 	totalOps := 0
@@ -81,28 +87,36 @@ func Compile(input []tl.Declaration) (*Registry, error) {
 	return reg, nil
 }
 
-func buildRegistry(decls []tl.Declaration) *Registry {
+func newRegistry(n int) *Registry {
 	tableCap := 16
-	for tableCap < len(decls)*2 {
+	for tableCap < n*2 {
 		tableCap <<= 1
 	}
 	mask := uint32(tableCap - 1)
-	planSlab := make([]Plan, len(decls))
+	planSlab := make([]Plan, n)
 	reg := &Registry{
-		plans:      make([]*Plan, len(decls)),
+		plans:      make([]*Plan, n),
 		ctorTable:  make([]ctorSlot, tableCap),
 		ctorMask:   mask,
-		byName:     make(map[string]*Plan, len(decls)),
-		resultSolo: make(map[string]int32, len(decls)/2),
+		byName:     make(map[string]*Plan, n),
+		resultSolo: make(map[string]int32, n/2),
 	}
+	for i := range planSlab {
+		reg.plans[i] = &planSlab[i]
+	}
+	return reg
+}
+
+func (reg *Registry) indexDeclarations(decls []tl.Declaration) bool {
+	mask := reg.ctorMask
 	for index, decl := range decls {
 		if decl.Name == "" || decl.Result == "" {
-			return nil
+			return false
 		}
 		if _, exists := reg.byName[decl.Name]; exists {
-			return nil
+			return false
 		}
-		plan := &planSlab[index]
+		plan := reg.plans[index]
 		plan.Name = decl.Name
 		plan.Constructor = decl.Constructor
 		plan.Result = decl.Result
@@ -116,11 +130,10 @@ func buildRegistry(decls []tl.Declaration) *Registry {
 				break
 			}
 			if cur.id == decl.Constructor {
-				return nil
+				return false
 			}
 			slot = (slot + 1) & mask
 		}
-		reg.plans[index] = plan
 		reg.byName[decl.Name] = plan
 	}
 	for index, decl := range decls {
@@ -133,7 +146,7 @@ func buildRegistry(decls []tl.Declaration) *Registry {
 		}
 		reg.resultSolo[decl.Result] = int32(index)
 	}
-	return reg
+	return true
 }
 
 func declResolvable(reg *Registry, decl tl.Declaration) bool {

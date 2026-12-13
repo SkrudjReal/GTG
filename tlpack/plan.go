@@ -55,14 +55,25 @@ type Plan struct {
 func (p *Plan) Len() int { return len(p.ops) }
 
 func (p *Plan) FieldIndex(name string) (int, bool) {
-	index, ok := p.names[name]
-	return index, ok
+	if p.names != nil {
+		index, ok := p.names[name]
+		return index, ok
+	}
+	for i := range p.ops {
+		if p.ops[i].name == name {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 func compileFields(reg *Registry, plan *Plan, fields []tl.Field, opSlab []op) ([]op, error) {
 	plan.singleFlagOrd = -1
 	if len(fields) > 0 {
-		plan.names = make(map[string]int, len(fields))
+		// Small constructors need only a few string comparisons.
+		if len(fields) > 8 {
+			plan.names = make(map[string]int, len(fields))
+		}
 		if len(opSlab) >= len(fields) {
 			plan.ops = opSlab[:0:len(fields)]
 			opSlab = opSlab[len(fields):]
@@ -74,7 +85,7 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field, opSlab []op) ([
 	flagCount := 0
 	lastFlagOrd := -1
 	for _, field := range fields {
-		if _, duplicate := plan.names[field.Name]; duplicate || field.Name == "" || field.Flag < -1 || field.Flag > 31 {
+		if _, duplicate := plan.FieldIndex(field.Name); duplicate || field.Name == "" || field.Flag < -1 || field.Flag > 31 {
 			return opSlab, ErrSchema
 		}
 		if field.Type == "#" {
@@ -83,7 +94,9 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field, opSlab []op) ([
 			}
 			ord := len(plan.ops)
 			plan.ops = append(plan.ops, op{kind: opFlags, name: field.Name, slot: -1})
-			plan.names[field.Name] = ord
+			if plan.names != nil {
+				plan.names[field.Name] = ord
+			}
 			flagOrds[field.Name] = ord
 			flagCount++
 			lastFlagOrd = ord
@@ -133,7 +146,9 @@ func compileFields(reg *Registry, plan *Plan, fields []tl.Field, opSlab []op) ([
 			plan.ops[next.slot].flagNext = ord
 		}
 		plan.ops = append(plan.ops, next)
-		plan.names[field.Name] = ord
+		if plan.names != nil {
+			plan.names[field.Name] = ord
+		}
 		if next.slot >= 0 {
 			if plan.groups == nil {
 				plan.groups = make(map[int][]int)

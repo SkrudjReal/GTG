@@ -28,7 +28,7 @@ func (r *Registry) Build(name string, fields map[string]Value) (*Object, error) 
 		return nil, fmt.Errorf("%w: unknown %q", ErrCodec, name)
 	}
 	for key := range fields {
-		if _, ok := plan.names[key]; !ok {
+		if _, ok := plan.FieldIndex(key); !ok {
 			return nil, fmt.Errorf("%w: %s: unknown field %q", ErrCodec, name, key)
 		}
 	}
@@ -262,7 +262,7 @@ func (b *anyBuilder) buildPlan(plan *Plan, params map[string]any, depth int) (*O
 		if key == "_" {
 			continue
 		}
-		if _, ok := plan.names[key]; !ok {
+		if _, ok := plan.FieldIndex(key); !ok {
 			return nil, fmt.Errorf("%w: %s: unknown field %q", ErrCodec, plan.Name, key)
 		}
 	}
