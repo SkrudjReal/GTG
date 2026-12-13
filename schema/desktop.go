@@ -161,6 +161,11 @@ func (x *DesktopStore) fetch(ctx context.Context, persist bool) (DesktopBundle, 
 }
 
 func (x *DesktopStore) Load() (DesktopBundle, error) {
+	lock, err := lockCache(x.dir, false)
+	if err != nil {
+		return DesktopBundle{}, fmt.Errorf("%w: cache lock: %v", ErrDesktop, err)
+	}
+	defer lock.Close()
 	meta, err := x.readMeta()
 	if err != nil {
 		return DesktopBundle{}, err
@@ -252,6 +257,11 @@ func (x *DesktopStore) persist(bodies map[string][]byte, meta DesktopMeta) error
 	if err := os.MkdirAll(x.dir, 0o755); err != nil {
 		return err
 	}
+	lock, err := lockCache(x.dir, true)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	encoded, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
