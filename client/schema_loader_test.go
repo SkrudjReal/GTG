@@ -81,6 +81,13 @@ func TestDialLoadsOfflineSchemaAndInvokesFutureMethod(t *testing.T) {
 	if !ok || n != 123 {
 		t.Fatal("future method did not decode")
 	}
+	before := x.ActiveSnapshot()
+	if before.Registry != loader.Current().Registry {
+		t.Fatal("Dial compiled a second registry")
+	}
+	if _, err := loader.Apply(t.Context(), x); err != nil || before != x.ActiveSnapshot() || loader.Current().Registry != before.Registry {
+		t.Fatal("identical cache republished", err)
+	}
 	if err := x.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +99,9 @@ func TestDialLoadsOfflineSchemaAndInvokesFutureMethod(t *testing.T) {
 	result, err = managed.InvokeObject(context.Background(), "messages.sendFuture", map[string]tlpack.Value{"peer": tlpack.VObject(peer), "message": tlpack.VString("managed hello")})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if managed.ActiveRegistry() != before.Registry {
+		t.Fatal("managed registry not shared")
 	}
 	if result.Object().Plan().Name != "futureConfig" {
 		t.Fatal("managed future response missing")

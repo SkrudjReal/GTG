@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -186,4 +187,38 @@ func TestDesktopLoadDetectsTamper(t *testing.T) {
 	if _, err := fixture.store.Load(); err == nil {
 		t.Fatal("expected digest mismatch")
 	}
+}
+
+func TestSharedDesktopCache(t *testing.T) {
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	for i := range 4 {
+		store, err := NewDesktop(DesktopOptions{Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		api := strings.Replace(testAPITL, "42", string(rune('5'+i))+"2", 1)
+		mt := testMTPROTO + strings.Repeat(" ", i)
+		fixture := newDesktopFixture(t, api, mt, serveSchema(api, mt, false), nil)
+		b, err := fixture.store.FetchCandidate(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Restore(b); err != nil {
+			t.Fatal(err)
+		}
+		wg.Go(func() {
+			for range 10 {
+				if err := store.Restore(b); err != nil {
+					t.Error(err)
+					return
+				}
+				if _, err := store.Load(); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
