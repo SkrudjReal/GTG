@@ -95,6 +95,8 @@ func TestUpdateFastPathOwnsFieldsAndPreservesMerges(t *testing.T) {
 }
 
 func FuzzTypedUpdate(f *testing.F) {
+	f.Add(`{"entities":[{"type":"bold","offset":0,"length":1}]}`)
+	f.Add(`{"caption_entities":[{"url":"u","type":"text_link"}]}`)
 	for _, s := range []string{`{"text":"ok"}`, `{"text":"a\nb"}`, `{"chat":null}`, `{"text":"ok","entities":[]}`, `{"message_id":01}`, `{"date":-9223372036854775808}`, `{"date":4,"date":6}`, `{},"update_id":44`, `{"from":{"id":3,"is_bot":true}}`, `{"chat":{"id":5},"chat":{"username":"x"}}`} {
 		f.Add(s)
 	}
@@ -142,5 +144,37 @@ func TestPostBodyReplay(t *testing.T) {
 				t.Fatalf("body %d: %v", i, err)
 			}
 		}
+	}
+}
+
+func TestMessageEntityOwnershipAndFallback(t *testing.T) {
+	const simple = `{"entities":[{"offset":2, "type":"bold", "length":5},{"url":"https://example.invalid","type":"text_link"},{"custom_emoji_id":"123","type":"custom_emoji"}],"caption_entities":[{"type":"pre","language":"go"}]}`
+	for _, s := range []string{simple, `{"entities":[]}`, `{"caption_entities":[{"length":-1,"offset":9223372036854775807}]}`} {
+		data := []byte(s)
+		var got, want Message
+		if err := json.Unmarshal(data, &want); err != nil || !fastDecodeMessage(data, &got) {
+			t.Fatal(s, err)
+		}
+		clear(data)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatal(s)
+		}
+	}
+	for _, s := range []string{`{"entities":null}`, `{"entities":[{"type":"text_mention","user":{"id":123}}]}`, `{"entities":[{"type":"a\nb"}]}`, `{"entities":[{"length":01}]}`, `{"entities":[{"type":"a",}]}`, `{"entities":[{"offset":0},]}`, `{"entities":[{"offset":0}],"entities":[]}`, `{"entities":[],"x":1}`} {
+		var got, want Message
+		data := []byte(s)
+		if fastDecodeMessage(data, &got) || !reflect.DeepEqual(got, Message{}) {
+			t.Fatal("non-atomic fallback", s)
+		}
+		a := json.Unmarshal(data, &want)
+		b := (Result{Raw: data}).Decode(&got)
+		if (a == nil) != (b == nil) || a == nil && !reflect.DeepEqual(got, want) {
+			t.Fatal(s, a, b)
+		}
+	}
+	entities := []MessageEntity{{Type: "pre", Length: 8}}
+	got := Message{Entities: &entities}
+	if err := (Result{Raw: []byte(`{"entities":[{"offset":1}]}`)}).Decode(&got); err != nil || got.Entities != &entities || entities[0] != (MessageEntity{Type: "pre", Offset: 1, Length: 8}) {
+		t.Fatal("entity merge", err)
 	}
 }
