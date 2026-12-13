@@ -35,3 +35,33 @@ func TestBotMessageAttributesMatchJSON(t *testing.T) {
 		t.Fatal("accepted invalid first update_id")
 	}
 }
+
+func TestMessagePeerFieldOwnership(t *testing.T) {
+	for _, raw := range []string{
+		`"chat":{"id":7,"first_name":"Ada","username":"user","type":"private"},"from":{"id":7,"username":"user","first_name":"Ada"}`,
+		`"from":{"id":7,"first_name":"Ada","username":"user"},"chat":{"id":7,"username":"user","first_name":"Ada"}`,
+		`"chat":{"id":7,"username":"a\\nb"},"from":{"id":8,"username":"a\nb"}`,
+		`"chat":{"id":7,"username":null,"username":"second"},"from":{"id":9,"id":2,"is_bot":false,"is_bot":true}`,
+	} {
+		data := []byte(`{"message_id":1,` + raw + `}`)
+		var want map[string]any
+		if err := json.Unmarshal(data, &want); err != nil {
+			t.Fatal(err)
+		}
+		m := decodeMessage(data)
+		if m == nil || m.From == nil {
+			t.Fatal(raw)
+		}
+		if m.From.ID == 9 && (m.Chat.Username != nil || m.From.IsBot) {
+			t.Fatal("duplicate peer field should keep first typed value")
+		}
+		clear(data)
+		if !reflect.DeepEqual(m.Attrs, want) {
+			t.Fatal("owned attributes differ", raw)
+		}
+		m.Attrs["from"].(map[string]any)["username"] = "changed"
+		if !reflect.DeepEqual(m.Attrs["chat"], want["chat"]) {
+			t.Fatal("shared writable maps")
+		}
+	}
+}
