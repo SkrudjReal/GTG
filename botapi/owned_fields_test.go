@@ -116,3 +116,31 @@ func FuzzTypedUpdate(f *testing.F) {
 		}
 	})
 }
+
+func TestPostBodyReplay(t *testing.T) {
+	c, err := New("123:dummy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, body := range [][]byte{nil, []byte(`{"chat_id":123}`), bytes.Repeat([]byte{0xff}, 8192)} {
+		req := c.newPostRequest(context.Background(), "sendMessage", body, "application/json")
+		if req.ContentLength != int64(len(body)) || req.GetBody == nil {
+			t.Fatal("missing length or replay")
+		}
+		for i := 0; i < 3; i++ {
+			reader := req.Body
+			if i > 0 {
+				reader, err = req.GetBody()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := io.ReadAll(reader)
+			reader.Close()
+			if err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("body %d: %v", i, err)
+			}
+		}
+	}
+}
