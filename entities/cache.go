@@ -61,8 +61,24 @@ func (x *Cache) GetID(id int64) (Entity, bool) {
 	}
 	x.mu.RLock()
 	defer x.mu.RUnlock()
-	value, ok := x.byID[id]
-	return value, ok
+	if value, ok := x.byID[id]; ok {
+		return value, true
+	}
+	// Transparently normalize Telegram Bot API negative chat IDs:
+	//   -100<channel_id> -> Channel{ID: channel_id}
+	//   -<chat_id>       -> Chat{ID: chat_id}
+	if id <= -1000000000000 {
+		rawID := -(id + 1000000000000)
+		if value, ok := x.byID[rawID]; ok && value.Kind == Channel {
+			return value, true
+		}
+	} else if id < 0 {
+		rawID := -id
+		if value, ok := x.byID[rawID]; ok && value.Kind == Chat {
+			return value, true
+		}
+	}
+	return Entity{}, false
 }
 
 func (x *Cache) GetUsername(username string) (Entity, bool) {

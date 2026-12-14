@@ -18,16 +18,8 @@ func (x *Cache) IngestObject(obj *tlpack.Object) error {
 		return nil
 	}
 	if entity, ok := objectEntity(obj); ok {
-		if previous, exists := x.GetID(entity.ID); exists && entity.Min {
-			if entity.AccessHash == 0 {
-				entity.AccessHash = previous.AccessHash
-			}
-			if entity.Username == "" {
-				entity.Username = previous.Username
-			}
-			if entity.Phone == "" {
-				entity.Phone = previous.Phone
-			}
+		if previous, exists := x.GetID(entity.ID); exists {
+			entity = mergeEntity(previous, entity)
 		}
 		if err := x.Put(entity); err != nil {
 			return err
@@ -102,7 +94,7 @@ func objectEntity(obj *tlpack.Object) (Entity, bool) {
 		}
 		hash, _ := ch.AccessHash()
 		username, _ := ch.Username()
-		return Entity{ID: id, AccessHash: hash, Username: username, Kind: Channel}, true
+		return Entity{ID: id, AccessHash: hash, Username: username, Kind: Channel, Min: ch.IsMin()}, true
 	}
 	return Entity{}, false
 }

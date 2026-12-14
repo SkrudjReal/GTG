@@ -9,8 +9,8 @@ func ProductionDCs() []DC {
 	return []DC{
 		{ID: 1, Address: "149.154.175.50", Port: 443},
 		{ID: 2, Address: "149.154.167.51", Port: 443},
-		{ID: 3, Address: "149.154.167.91", Port: 443},
-		{ID: 4, Address: "149.154.175.100", Port: 443},
+		{ID: 3, Address: "149.154.175.100", Port: 443},
+		{ID: 4, Address: "149.154.167.91", Port: 443},
 		{ID: 5, Address: "91.108.56.130", Port: 443},
 	}
 }

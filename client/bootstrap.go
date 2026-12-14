@@ -65,6 +65,8 @@ func HandshakeCount() int64 {
 func DCMapResolver(dcs []session.DC, transport Transport, testDC bool) DCResolver {
 	if len(dcs) == 0 {
 		dcs = session.ProductionDCs()
+	} else if !testDC {
+		dcs = healLegacyProductionDCs(dcs)
 	}
 	endpoints := make(map[int]string, len(dcs))
 	for _, dc := range dcs {
@@ -116,4 +118,25 @@ func DCMapResolver(dcs []session.DC, transport Transport, testDC bool) DCResolve
 		out.DC = targetDC
 		return out, nil
 	}
+}
+
+// healLegacyProductionDCs repairs the exact swapped DC3/DC4 pair written into
+// vaults by GTG v0.0.3 (DC3=149.154.167.91, DC4=149.154.175.100) without
+// modifying custom DC lists or any other endpoints.
+func healLegacyProductionDCs(dcs []session.DC) []session.DC {
+	dc3Idx, dc4Idx := -1, -1
+	for i, dc := range dcs {
+		if dc.ID == 3 && dc.Address == "149.154.167.91" {
+			dc3Idx = i
+		} else if dc.ID == 4 && dc.Address == "149.154.175.100" {
+			dc4Idx = i
+		}
+	}
+	if dc3Idx < 0 || dc4Idx < 0 {
+		return dcs
+	}
+	fixed := append([]session.DC(nil), dcs...)
+	fixed[dc3Idx].Address = "149.154.175.100"
+	fixed[dc4Idx].Address = "149.154.167.91"
+	return fixed
 }

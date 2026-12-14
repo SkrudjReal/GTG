@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/i-execute/GTG/tl"
@@ -101,20 +102,22 @@ func Parse(source string) (Document, error) {
 	if len(result.stack) != 0 {
 		return Document{}, ErrHTML
 	}
-	sort.SliceStable(result.entities, func(left, right int) bool {
-		leftOffset := result.entities[left].Fields["offset"].(int32)
-		rightOffset := result.entities[right].Fields["offset"].(int32)
+	text, entities := trimDocument(result.out.String(), result.entities)
+	sort.SliceStable(entities, func(left, right int) bool {
+		leftOffset := entities[left].Fields["offset"].(int32)
+		rightOffset := entities[right].Fields["offset"].(int32)
 		if leftOffset != rightOffset {
 			return leftOffset < rightOffset
 		}
-		leftLength := result.entities[left].Fields["length"].(int32)
-		rightLength := result.entities[right].Fields["length"].(int32)
+		leftLength := entities[left].Fields["length"].(int32)
+		rightLength := entities[right].Fields["length"].(int32)
 		if leftLength != rightLength {
 			return leftLength > rightLength
 		}
-		return result.entities[left].Name < result.entities[right].Name
+		return entities[left].Name < entities[right].Name
 	})
-	return Document{Text: result.out.String(), Entities: result.entities}, nil
+	entities = dedupEntities(entities)
+	return Document{Text: text, Entities: entities}, nil
 }
 
 func (x *parser) text(value string) error {
@@ -220,6 +223,16 @@ func (x *parser) open(name string, attrs []attribute) error {
 		entry.kind = resolvedKind
 		entry.value = target
 		entry.identifier = identifier
+	case "tg-emoji":
+		if len(attrs) != 1 || attrs[0].name != "emoji-id" || attrs[0].bare {
+			return ErrHTML
+		}
+		identifier, err := strconv.ParseInt(attrs[0].value, 10, 64)
+		if err != nil || identifier <= 0 {
+			return ErrHTML
+		}
+		entry.kind = kindCustomEmoji
+		entry.identifier = identifier
 	case "blockquote":
 		if len(attrs) > 1 || len(attrs) == 1 && attrs[0].name != "expandable" {
 			return ErrHTML
@@ -229,8 +242,29 @@ func (x *parser) open(name string, attrs []attribute) error {
 	default:
 		return ErrHTML
 	}
+	if x.insideCodeOrPre() || (entry.kind == kindBlockquote && x.insideKind(kindBlockquote)) {
+		entry.kind = kindNone
+	}
 	x.stack = append(x.stack, entry)
 	return nil
+}
+
+func (x *parser) insideCodeOrPre() bool {
+	for _, s := range x.stack {
+		if s.kind == kindCode || s.kind == kindPre {
+			return true
+		}
+	}
+	return false
+}
+
+func (x *parser) insideKind(target kind) bool {
+	for _, s := range x.stack {
+		if s.kind == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (x *parser) close(name string) error {
@@ -473,4 +507,100 @@ func utf16Width(value rune) int {
 		return 2
 	}
 	return 1
+}
+
+// trimDocument strips leading and trailing whitespace from the message text to
+// match Telegram's server-side trimming, shifts and clamps every entity into
+// the trimmed UTF-16 bounds, and trims boundary whitespace on non-code/non-pre
+// entities (such as trailing newlines before </blockquote>) so Telegram never
+// rejects the message with ENTITY_BOUNDS_INVALID.
+func trimDocument(text string, entities []tl.Dynamic) (string, []tl.Dynamic) {
+	runes := []rune(text)
+	lead := 0
+	for lead < len(runes) && unicode.IsSpace(runes[lead]) {
+		lead++
+	}
+	trail := len(runes)
+	for trail > lead && unicode.IsSpace(runes[trail-1]) {
+		trail--
+	}
+	if lead == trail {
+		return "", nil
+	}
+	var leadU16 int32
+	for _, r := range runes[:lead] {
+		leadU16 += int32(utf16Width(r))
+	}
+	trimmed := runes[lead:trail]
+	trimmedText := string(trimmed)
+	if len(entities) == 0 {
+		return trimmedText, nil
+	}
+
+	u16Pos := make([]int32, len(trimmed)+1)
+	for i, r := range trimmed {
+		u16Pos[i+1] = u16Pos[i] + int32(utf16Width(r))
+	}
+	totalU16 := u16Pos[len(trimmed)]
+
+	out := make([]tl.Dynamic, 0, len(entities))
+	for _, ent := range entities {
+		origOff := ent.Fields["offset"].(int32)
+		origLen := ent.Fields["length"].(int32)
+		start := origOff - leadU16
+		end := origOff + origLen - leadU16
+		if start < 0 {
+			start = 0
+		}
+		if end > totalU16 {
+			end = totalU16
+		}
+		if end <= start {
+			continue
+		}
+		lo := sort.Search(len(u16Pos), func(i int) bool { return u16Pos[i] >= start })
+		hi := sort.Search(len(u16Pos), func(i int) bool { return u16Pos[i] >= end })
+		if hi > len(trimmed) {
+			hi = len(trimmed)
+		}
+		if lo >= hi {
+			continue
+		}
+		if ent.Name != "messageEntityPre" && ent.Name != "messageEntityCode" && ent.Name != "messageEntityCustomEmoji" {
+			for lo < hi && unicode.IsSpace(trimmed[lo]) {
+				lo++
+			}
+			for hi > lo && unicode.IsSpace(trimmed[hi-1]) {
+				hi--
+			}
+		}
+		newStart := u16Pos[lo]
+		newLen := u16Pos[hi] - newStart
+		if newLen <= 0 {
+			continue
+		}
+		ent.Fields["offset"] = newStart
+		ent.Fields["length"] = newLen
+		out = append(out, ent)
+	}
+	return trimmedText, out
+}
+
+func dedupEntities(entities []tl.Dynamic) []tl.Dynamic {
+	if len(entities) <= 1 {
+		return entities
+	}
+	out := entities[:0]
+	for _, ent := range entities {
+		if len(out) > 0 {
+			prev := out[len(out)-1]
+			if prev.Name == ent.Name &&
+				prev.Fields["offset"].(int32) == ent.Fields["offset"].(int32) &&
+				prev.Fields["length"].(int32) == ent.Fields["length"].(int32) {
+				continue
+			}
+		}
+		out = append(out, ent)
+	}
+	return out
 }

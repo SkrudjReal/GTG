@@ -140,6 +140,7 @@ func (c Channel) Photo() *tlpack.Object { return optObject(c.obj, "photo") }
 
 func (c Channel) IsBroadcast() bool { return optBool(c.obj, "broadcast") }
 func (c Channel) IsMegaGroup() bool { return optBool(c.obj, "megagroup") }
+func (c Channel) IsMin() bool       { return optBool(c.obj, "min") }
 func (c Channel) IsForum() bool     { return optBool(c.obj, "forum") }
 func (c Channel) IsCreator() bool   { return optBool(c.obj, "creator") }
 func (c Channel) IsLeft() bool      { return optBool(c.obj, "left") }

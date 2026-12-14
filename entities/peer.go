@@ -15,16 +15,8 @@ func (x *Cache) Ingest(value tl.Dynamic) error {
 
 func (x *Cache) ingest(value tl.Dynamic) error {
 	if entity, ok := dynamicEntity(value); ok {
-		if previous, exists := x.GetID(entity.ID); exists && entity.Min {
-			if entity.AccessHash == 0 {
-				entity.AccessHash = previous.AccessHash
-			}
-			if entity.Username == "" {
-				entity.Username = previous.Username
-			}
-			if entity.Phone == "" {
-				entity.Phone = previous.Phone
-			}
+		if previous, exists := x.GetID(entity.ID); exists {
+			entity = mergeEntity(previous, entity)
 		}
 		if err := x.Put(entity); err != nil {
 			return err
@@ -106,6 +98,46 @@ func InputPeer(value Entity) (tl.Dynamic, error) {
 		return tl.Dynamic{Name: "inputPeerChannel", Fields: map[string]any{"channel_id": value.ID, "access_hash": value.AccessHash}}, nil
 	}
 	return tl.Dynamic{}, ErrEntity
+}
+
+// InputChannel builds an inputChannel TL value for a cached Channel entity.
+func InputChannel(value Entity) (tl.Dynamic, error) {
+	if !valid(value) || value.Kind != Channel || value.AccessHash == 0 {
+		return tl.Dynamic{}, ErrEntity
+	}
+	return tl.Dynamic{
+		Name:   "inputChannel",
+		Fields: map[string]any{"channel_id": value.ID, "access_hash": value.AccessHash},
+	}, nil
+}
+
+// ChannelByID resolves either a raw MTProto channel_id or a Bot API -100...
+// chat ID to an inputChannel TL value.
+func (x *Cache) ChannelByID(id int64) (tl.Dynamic, bool) {
+	value, ok := x.GetID(id)
+	if !ok || value.Kind != Channel {
+		return tl.Dynamic{}, false
+	}
+	ch, err := InputChannel(value)
+	return ch, err == nil
+}
+
+// mergeEntity preserves a previously cached non-min access_hash (and non-empty
+// metadata) when a min entity or zero-hash update arrives for the same peer.
+func mergeEntity(previous, incoming Entity) Entity {
+	if !previous.Min && previous.AccessHash != 0 && (incoming.Min || incoming.AccessHash == 0) {
+		incoming.AccessHash = previous.AccessHash
+		incoming.Min = false
+	} else if incoming.AccessHash == 0 && previous.AccessHash != 0 {
+		incoming.AccessHash = previous.AccessHash
+	}
+	if incoming.Username == "" {
+		incoming.Username = previous.Username
+	}
+	if incoming.Phone == "" {
+		incoming.Phone = previous.Phone
+	}
+	return incoming
 }
 
 func (x *Cache) PeerByID(id int64) (tl.Dynamic, bool) {

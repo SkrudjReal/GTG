@@ -11,9 +11,13 @@ func ConfigFromAccount(account session.Account, apiID int, apiHash []byte) (Conf
 	if account.DCID <= 0 || len(account.AuthKey) != 256 || apiID <= 0 || len(apiHash) == 0 {
 		return Config{}, ErrRPC
 	}
+	dcs := account.DCs
+	if !account.Test {
+		dcs = healLegacyProductionDCs(dcs)
+	}
 	var endpoint session.DC
 	found := false
-	for _, candidate := range account.DCs {
+	for _, candidate := range dcs {
 		if candidate.ID == account.DCID && candidate.Address != "" && candidate.Port != 0 {
 			endpoint = candidate
 			found = true
