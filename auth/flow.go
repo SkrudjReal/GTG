@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"github.com/i-execute/GTG/internal/mask"
 	"math"
 	"strings"
 
@@ -46,7 +47,7 @@ func (x *Flow) SendCode(ctx context.Context, phone string) (tl.Dynamic, error) {
 	}
 	settings := tl.Dynamic{Name: "codeSettings", Fields: map[string]any{}}
 	return x.call.Call(ctx, tl.Dynamic{
-		Name: "auth.sendCode",
+		Name: mask.AuthSendCode.String(),
 		Fields: map[string]any{
 			"phone_number": phone,
 			"api_id":       x.apiID,
@@ -64,7 +65,7 @@ func (x *Flow) SignIn(ctx context.Context, phone, codeHash string, code []byte) 
 	defer clear(copyCode)
 	text := string(copyCode)
 	return x.call.Call(ctx, tl.Dynamic{
-		Name: "auth.signIn",
+		Name: mask.AuthSignIn.String(),
 		Fields: map[string]any{
 			"flags":           int32(1),
 			"phone_number":    phone,
@@ -79,7 +80,7 @@ func (x *Flow) SignUp(ctx context.Context, phone, codeHash, firstName, lastName 
 		return tl.Dynamic{}, ErrFlow
 	}
 	return x.call.Call(ctx, tl.Dynamic{
-		Name: "auth.signUp",
+		Name: mask.AuthSignUp.String(),
 		Fields: map[string]any{
 			"flags":           int32(0),
 			"phone_number":    phone,
@@ -99,7 +100,7 @@ func (x *Flow) ExportLoginToken(ctx context.Context, exceptIDs []int64) (tl.Dyna
 		ids[i] = id
 	}
 	return x.call.Call(ctx, tl.Dynamic{
-		Name: "auth.exportLoginToken",
+		Name: mask.AuthExportLoginToken.String(),
 		Fields: map[string]any{
 			"api_id":     x.apiID,
 			"api_hash":   string(x.apiHash),
@@ -113,7 +114,7 @@ func (x *Flow) ImportLoginToken(ctx context.Context, token []byte) (tl.Dynamic, 
 		return tl.Dynamic{}, ErrFlow
 	}
 	return x.call.Call(ctx, tl.Dynamic{
-		Name:   "auth.importLoginToken",
+		Name:   mask.AuthImportLoginToken.String(),
 		Fields: map[string]any{"token": append([]byte(nil), token...)},
 	})
 }
@@ -123,7 +124,7 @@ func (x *Flow) AcceptLoginToken(ctx context.Context, token []byte) (tl.Dynamic, 
 		return tl.Dynamic{}, ErrFlow
 	}
 	return x.call.Call(ctx, tl.Dynamic{
-		Name:   "auth.acceptLoginToken",
+		Name:   mask.AuthAcceptLoginToken.String(),
 		Fields: map[string]any{"token": append([]byte(nil), token...)},
 	})
 }
@@ -132,7 +133,7 @@ func (x *Flow) CheckPassword(ctx context.Context, password []byte) (tl.Dynamic, 
 	if x == nil || x.call == nil || len(password) == 0 {
 		return tl.Dynamic{}, ErrFlow
 	}
-	account, err := x.call.Call(ctx, tl.Dynamic{Name: "account.getPassword", Fields: map[string]any{}})
+	account, err := x.call.Call(ctx, tl.Dynamic{Name: mask.AccountGetPassword.String(), Fields: map[string]any{}})
 	if err != nil {
 		return tl.Dynamic{}, err
 	}
@@ -167,7 +168,7 @@ func (x *Flow) CheckPassword(ctx context.Context, password []byte) (tl.Dynamic, 
 		},
 	}
 	return x.call.Call(ctx, tl.Dynamic{
-		Name:   "auth.checkPassword",
+		Name:   mask.AuthCheckPassword.String(),
 		Fields: map[string]any{"password": input},
 	})
 }
@@ -176,11 +177,11 @@ func (x *Flow) LogOut(ctx context.Context) (tl.Dynamic, error) {
 	if x == nil || x.call == nil {
 		return tl.Dynamic{}, ErrFlow
 	}
-	return x.call.Call(ctx, tl.Dynamic{Name: "auth.logOut", Fields: map[string]any{}})
+	return x.call.Call(ctx, tl.Dynamic{Name: mask.AuthLogOut.String(), Fields: map[string]any{}})
 }
 
 func passwordParameters(value tl.Dynamic) (core.SRPParameters, error) {
-	if value.Name != "account.password" {
+	if value.Name != mask.AccountPassword.String() {
 		return core.SRPParameters{}, ErrFlow
 	}
 	hasPassword, _ := value.Fields["has_password"].(bool)

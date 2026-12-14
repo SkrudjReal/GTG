@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/i-execute/GTG/internal/mask"
 	"io"
 
 	"github.com/i-execute/GTG/core"
@@ -74,7 +75,7 @@ func (x *Client) CheckPassword(ctx context.Context, password string) error {
 	}
 	pw, ok := views.AccountPasswordOf(res.Object())
 	if !ok {
-		return fmt.Errorf("%w: unexpected account.getPassword response", ErrRPC)
+		return fmt.Errorf("%w: unexpected "+mask.AccountGetPassword.String()+" response", ErrRPC)
 	}
 	algo := pw.CurrentAlgo()
 	serverB, _ := pw.SRPB()

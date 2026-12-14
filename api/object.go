@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"github.com/i-execute/GTG/internal/mask"
 	"math"
 	"strings"
 
@@ -54,7 +55,7 @@ func (x *ObjectClient) AuthorizeBot(ctx context.Context, apiID int, apiHash, tok
 	if apiID <= 0 || apiID > math.MaxInt32 || apiHash == "" || token == "" || strings.ContainsAny(token, " \t\r\n") {
 		return nil, ErrAPI
 	}
-	return x.Invoke(ctx, "auth.importBotAuthorization", map[string]tlpack.Value{
+	return x.Invoke(ctx, mask.AuthImportBotAuthorization.String(), map[string]tlpack.Value{
 		"flags":  tlpack.VInt32(0),
 		"api_id": tlpack.VInt32(int32(apiID)), "api_hash": tlpack.VString(apiHash), "bot_auth_token": tlpack.VString(token),
 	})
@@ -66,7 +67,7 @@ func (x *ObjectClient) GetMe(ctx context.Context) (*client.ObjectResult, error) 
 	if err != nil {
 		return nil, err
 	}
-	return x.Invoke(ctx, "users.getUsers", map[string]tlpack.Value{"id": tlpack.VList([]tlpack.Value{tlpack.VObject(self)})})
+	return x.Invoke(ctx, mask.UsersGetUsers.String(), map[string]tlpack.Value{"id": tlpack.VList([]tlpack.Value{tlpack.VObject(self)})})
 }
 
 // SendText sends to an explicit peer. Persist and reuse randomID when retrying
@@ -75,7 +76,7 @@ func (x *ObjectClient) SendText(ctx context.Context, peer *tlpack.Object, text s
 	if peer == nil || text == "" || randomID == 0 {
 		return nil, ErrAPI
 	}
-	return x.Invoke(ctx, "messages.sendMessage", map[string]tlpack.Value{
+	return x.Invoke(ctx, mask.MessagesSendMessage.String(), map[string]tlpack.Value{
 		"peer": tlpack.VObject(peer), "message": tlpack.VString(text), "random_id": tlpack.VInt64(randomID),
 	})
 }

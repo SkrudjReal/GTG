@@ -1,19 +1,20 @@
 package main
 
 import (
+	"github.com/i-execute/GTG/internal/mask"
 	"github.com/i-execute/GTG/tl"
 )
 
 func dynHelpGetConfig() tl.Dynamic {
-	return tl.Dynamic{Name: "help.getConfig", Fields: map[string]any{}}
+	return tl.Dynamic{Name: mask.HelpGetConfig.String(), Fields: map[string]any{}}
 }
 
 func dynUpdatesGetState() tl.Dynamic {
-	return tl.Dynamic{Name: "updates.getState", Fields: map[string]any{}}
+	return tl.Dynamic{Name: mask.UpdatesGetState.String(), Fields: map[string]any{}}
 }
 
 func dynUpdatesGetDifference(pts, date, qts int32) tl.Dynamic {
-	return tl.Dynamic{Name: "updates.getDifference", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.UpdatesGetDifference.String(), Fields: map[string]any{
 		"flags": int32(0),
 		"pts":   pts,
 		"date":  date,
@@ -22,13 +23,13 @@ func dynUpdatesGetDifference(pts, date, qts int32) tl.Dynamic {
 }
 
 func dynUsersGetUsersSelf() tl.Dynamic {
-	return tl.Dynamic{Name: "users.getUsers", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.UsersGetUsers.String(), Fields: map[string]any{
 		"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 	}}
 }
 
 func dynSendMessage(peer tl.Dynamic, text string, randomID int64) tl.Dynamic {
-	return tl.Dynamic{Name: "messages.sendMessage", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.MessagesSendMessage.String(), Fields: map[string]any{
 		"flags":     int32(0),
 		"peer":      peer,
 		"message":   text,
@@ -37,7 +38,7 @@ func dynSendMessage(peer tl.Dynamic, text string, randomID int64) tl.Dynamic {
 }
 
 func dynEditMessage(peer tl.Dynamic, id int32, text string) tl.Dynamic {
-	return tl.Dynamic{Name: "messages.editMessage", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.MessagesEditMessage.String(), Fields: map[string]any{
 		"flags":   int32(1 << 11),
 		"peer":    peer,
 		"id":      id,
@@ -51,11 +52,11 @@ func dynDeleteMessages(revoke bool, ids []any) tl.Dynamic {
 		fields["flags"] = int32(1 << 0)
 		fields["revoke"] = true
 	}
-	return tl.Dynamic{Name: "messages.deleteMessages", Fields: fields}
+	return tl.Dynamic{Name: mask.MessagesDeleteMessages.String(), Fields: fields}
 }
 
 func dynChannelsDeleteMessages(channelID, accessHash int64, ids []any) tl.Dynamic {
-	return tl.Dynamic{Name: "channels.deleteMessages", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.ChannelsDeleteMessages.String(), Fields: map[string]any{
 		"channel": tl.Dynamic{Name: "inputChannel", Fields: map[string]any{
 			"channel_id":  channelID,
 			"access_hash": accessHash,
@@ -65,7 +66,7 @@ func dynChannelsDeleteMessages(channelID, accessHash int64, ids []any) tl.Dynami
 }
 
 func dynSaveFilePart(fileID int64, part int32, data []byte) tl.Dynamic {
-	return tl.Dynamic{Name: "upload.saveFilePart", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.UploadSaveFilePart.String(), Fields: map[string]any{
 		"file_id":   fileID,
 		"file_part": part,
 		"bytes":     data,
@@ -73,7 +74,7 @@ func dynSaveFilePart(fileID int64, part int32, data []byte) tl.Dynamic {
 }
 
 func dynSaveBigFilePart(fileID int64, part, totalParts int32, data []byte) tl.Dynamic {
-	return tl.Dynamic{Name: "upload.saveBigFilePart", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.UploadSaveBigFilePart.String(), Fields: map[string]any{
 		"file_id":          fileID,
 		"file_part":        part,
 		"file_total_parts": totalParts,
@@ -82,7 +83,7 @@ func dynSaveBigFilePart(fileID int64, part, totalParts int32, data []byte) tl.Dy
 }
 
 func dynSendMedia(peer, media tl.Dynamic, text string, randomID int64) tl.Dynamic {
-	return tl.Dynamic{Name: "messages.sendMedia", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.MessagesSendMedia.String(), Fields: map[string]any{
 		"flags":     int32(0),
 		"peer":      peer,
 		"media":     media,
@@ -92,7 +93,7 @@ func dynSendMedia(peer, media tl.Dynamic, text string, randomID int64) tl.Dynami
 }
 
 func dynUploadGetFile(location tl.Dynamic, offset int64, limit int32) tl.Dynamic {
-	return tl.Dynamic{Name: "upload.getFile", Fields: map[string]any{
+	return tl.Dynamic{Name: mask.UploadGetFile.String(), Fields: map[string]any{
 		"flags":    int32(0),
 		"location": location,
 		"offset":   offset,

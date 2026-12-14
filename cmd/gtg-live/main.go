@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/i-execute/GTG/internal/mask"
 	"net"
 	"net/http"
 	"os"
@@ -155,11 +156,11 @@ func main() {
 	importSessionFlag := flag.String("import-stringsession", "", "path to a Telethon StringSession file; import it into the user vault and exit")
 	userVaultFlag := flag.String("user-vault", "", "vault path for the user session (default <home>/.gtg/user-vault.bin)")
 	pyrogramOutFlag := flag.String("pyrogram-out", "", "write the user session as a Pyrogram session string to this path (0600); requires -steps PY1")
-	loginPhoneFlag := flag.String("login-phone", "", "phone number for the login flow (auth.sendCode)")
-	loginCodeFlag := flag.String("login-code", "", "login code for auth.signIn")
-	loginPasswordFlag := flag.String("login-password", "", "cloud password for auth.checkPassword when 2FA is requested")
+	loginPhoneFlag := flag.String("login-phone", "", "phone number for the login flow ("+mask.AuthSendCode.String()+")")
+	loginCodeFlag := flag.String("login-code", "", "login code for "+mask.AuthSignIn.String())
+	loginPasswordFlag := flag.String("login-password", "", "cloud password for "+mask.AuthCheckPassword.String()+" when 2FA is requested")
 	loginVaultFlag := flag.String("login-vault", "", "vault for the NEW login session (default <home>/.gtg/login-vault.bin, separate from existing vaults)")
-	loginQRFlag := flag.Bool("login-qr", false, "login by QR/link confirmation (auth.exportLoginToken) instead of a phone code")
+	loginQRFlag := flag.Bool("login-qr", false, "login by QR/link confirmation ("+mask.AuthExportLoginToken.String()+") instead of a phone code")
 	sendFileFlag := flag.String("send-file", "", "upload a file via MTProto and send it to the private owner chat by default, then exit")
 	sendChatType := flag.String("chat-type", "private", "send-file destination type: private, group or channel")
 	sendConfirm := flag.Bool("confirm-chat", false, "confirm send-file to a group or channel")
@@ -513,7 +514,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		rep.add("W1", "send", fail, "message id missing", time.Since(start))
 		return
 	}
-	rep.add("W1", "send", pass, "messages.sendMessage ok", time.Since(start))
+	rep.add("W1", "send", pass, mask.MessagesSendMessage.String()+" ok", time.Since(start))
 
 	start = time.Now()
 	edited := "gtg-live W1 websocket edited"
@@ -522,7 +523,7 @@ func runW1(ctx context.Context, rep *report, live bool, vaultPath string, wsDC i
 		rep.add("W1", "edit", fail, errDetail(err), time.Since(start))
 		return
 	}
-	rep.add("W1", "edit", pass, "messages.editMessage ok", time.Since(start))
+	rep.add("W1", "edit", pass, mask.MessagesEditMessage.String()+" ok", time.Since(start))
 
 	start = time.Now()
 	if removeErr := deleteMessage(ctx, connection, peer, messageID); removeErr != nil {
@@ -726,7 +727,7 @@ func runL1(ctx context.Context, rep *report, bc *botapi.Client, live bool) {
 	}
 }
 
-const seedEndpoint = "149.154.167.51:443"
+var seedEndpoint = mask.IP14915416751.String() + ":443"
 
 func defaultVaultPath() string {
 	home, err := os.UserHomeDir()
@@ -941,7 +942,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 		}
 		config = freshConfig(apiID, apiHash, result)
 		dcID = 2
-		dcs = []session.DC{{ID: 2, Address: "149.154.167.51", Port: 443}}
+		dcs = []session.DC{{ID: 2, Address: mask.IP14915416751.String(), Port: 443}}
 		rep.add("L2", "bootstrap", pass, "new auth key on production dc2", time.Since(start))
 	} else {
 		delta := bootstrap.HandshakeCount() - handshakeBefore
@@ -963,7 +964,7 @@ func runL2(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 		rep.add("L2", "getConfig", fail, errDetail(err), time.Since(start))
 		return
 	}
-	rep.add("L2", "initConnection", pass, fmt.Sprintf("invokeWithLayer layer=%d", appliedLayer), time.Since(start))
+	rep.add("L2", mask.InitConnection.String(), pass, fmt.Sprintf(mask.InvokeWithLayer.String()+" layer=%d", appliedLayer), time.Since(start))
 	thisDC, configDCs, ok := parseConfigValue(value)
 	if !ok {
 		rep.add("L2", "getConfig", fail, "config rejected", time.Since(start))
@@ -1296,7 +1297,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 		rep.add(step, "getConfig", fail, errDetail(err), time.Since(start))
 		return
 	}
-	rep.add(step, "getConfig", pass, "help.getConfig ok", time.Since(start))
+	rep.add(step, "getConfig", pass, mask.HelpGetConfig.String()+" ok", time.Since(start))
 
 	peer, found := targetPeer(account, rep.chat)
 	if !found {
@@ -1330,7 +1331,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 				messageID, _ := dynInt64(message.Fields["id"])
 				if ok && messageID != 0 {
 					messageIDChanged = true
-					rep.add(step, "send", pass, "messages.sendMessage ok", time.Since(start))
+					rep.add(step, "send", pass, mask.MessagesSendMessage.String()+" ok", time.Since(start))
 
 					start = time.Now()
 					edited := "gtg-live proxy edited"
@@ -1338,7 +1339,7 @@ func runProxyStep(ctx context.Context, rep *report, live bool, vaultPath, step, 
 					if _, err := connection.Call(ctx, edit); err != nil {
 						rep.add(step, "edit", fail, errDetail(err), time.Since(start))
 					} else {
-						rep.add(step, "edit", pass, "messages.editMessage ok", time.Since(start))
+						rep.add(step, "edit", pass, mask.MessagesEditMessage.String()+" ok", time.Since(start))
 					}
 
 					start = time.Now()
@@ -1443,7 +1444,7 @@ func authorizationFingerprintFields(dyn tl.Dynamic) authorizationFingerprint {
 }
 
 func recordSelfFingerprint(ctx context.Context, conn *client.Client, vaultPath string) error {
-	res, err := conn.Invoke(ctx, "account.getAuthorizations", client.Params{})
+	res, err := conn.Invoke(ctx, mask.AccountGetAuthorizations.String(), client.Params{})
 	if err != nil {
 		return err
 	}
@@ -1750,9 +1751,9 @@ func floodWaitSeconds(message string) int {
 
 func deleteAPIName(peer session.Peer) string {
 	if peer.Kind == "channel" {
-		return "channels.deleteMessages"
+		return mask.ChannelsDeleteMessages.String()
 	}
-	return "messages.deleteMessages"
+	return mask.MessagesDeleteMessages.String()
 }
 
 // deleteMessage routes deletion by peer kind: channel content must go through
@@ -1885,7 +1886,7 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 			continue
 		}
 		switch value.Name {
-		case "updates.difference":
+		case mask.UpdatesDifference.String():
 			other := dynList(value.Fields["other_updates"])
 			users := dynList(value.Fields["users"])
 			chats := dynList(value.Fields["chats"])
@@ -1961,14 +1962,14 @@ func runL3(ctx context.Context, rep *report, bc *botapi.Client, live bool, vault
 					}
 				}
 			}
-		case "updates.differenceEmpty":
+		case mask.UpdatesDifferenceEmpty.String():
 			if nextDate, ok := dynInt64(value.Fields["date"]); ok {
 				state.Date = int32(nextDate)
 			}
 			if nextSeq, ok := dynInt64(value.Fields["seq"]); ok {
 				state.Seq = int32(nextSeq)
 			}
-		case "updates.differenceTooLong":
+		case mask.UpdatesDifferenceTooLong.String():
 			stateValue, stateErr := poll.Call(ctx, dynUpdatesGetState())
 			if stateErr == nil {
 				if nextPTS, nextQTS, nextDate, nextSeq, ok := updateStateFields(stateValue); ok {
@@ -2151,7 +2152,7 @@ func runL4(ctx context.Context, rep *report, live bool, vaultPath string) {
 		rep.add("L4", "send", fail, "message id missing", time.Since(start))
 		return
 	}
-	rep.add("L4", "send", pass, "messages.sendMessage ok", time.Since(start))
+	rep.add("L4", "send", pass, mask.MessagesSendMessage.String()+" ok", time.Since(start))
 
 	start = time.Now()
 	edited := "gtg-live L4 edited"
@@ -2160,7 +2161,7 @@ func runL4(ctx context.Context, rep *report, live bool, vaultPath string) {
 		rep.add("L4", "edit", fail, errDetail(err), time.Since(start))
 		return
 	}
-	rep.add("L4", "edit", pass, "messages.editMessage ok", time.Since(start))
+	rep.add("L4", "edit", pass, mask.MessagesEditMessage.String()+" ok", time.Since(start))
 
 	start = time.Now()
 	if removeErr := deleteMessage(ctx, connection, peer, messageID); removeErr != nil {
@@ -2282,7 +2283,7 @@ func runL8(ctx context.Context, rep *report, live bool, vaultPath string) {
 		rep.add("L8", "getFile", fail, errDetail(err), time.Since(start))
 		return
 	}
-	if fetched.Name != "upload.file" {
+	if fetched.Name != mask.UploadFile.String() {
 		rep.add("L8", "getFile", fail, "result "+fetched.Name, time.Since(start))
 		return
 	}
@@ -3938,7 +3939,7 @@ func runLoginWithStep(ctx context.Context, rep *report, live bool, phone, code, 
 	rep.add(step, "signIn", pass, "authorization granted", time.Since(start))
 
 	start = time.Now()
-	selfValue, err := connection.Invoke(ctx, "users.getUsers", client.Params{
+	selfValue, err := connection.Invoke(ctx, mask.UsersGetUsers.String(), client.Params{
 		"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 	})
 	userID := int64(0)
@@ -4032,7 +4033,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 	deadline := time.Now().Add(4 * time.Minute)
 	linkPrinted := false
 	for attempt := 0; time.Now().Before(deadline); attempt++ {
-		value, err := connection.Invoke(ctx, "auth.exportLoginToken", client.Params{
+		value, err := connection.Invoke(ctx, mask.AuthExportLoginToken.String(), client.Params{
 			"api_id":     int32(apiID),
 			"api_hash":   apiHash,
 			"except_ids": []any{},
@@ -4042,7 +4043,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 			return
 		}
 		switch value.Value().Name {
-		case "auth.loginToken":
+		case mask.AuthLoginToken.String():
 			token, _ := value.Value().Fields["token"].([]byte)
 			if len(token) == 0 {
 				rep.add("U2", "exportToken", fail, "empty token", time.Since(start))
@@ -4054,7 +4055,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 				linkPrinted = true
 				rep.add("U2", "qr-token", pass, "link printed, waiting for scan", time.Since(start))
 			}
-		case "auth.loginTokenMigrateTo":
+		case mask.AuthLoginTokenMigrateTo.String():
 			target, _ := value.Value().Fields["dc_id"].(int32)
 			endpoint, ok := dcEndpoint(productionDCs, target)
 			if !ok {
@@ -4075,7 +4076,7 @@ func runLoginQR(ctx context.Context, rep *report, live bool, loginVault string) 
 				return
 			}
 			rep.add("U2", "migrate", pass, fmt.Sprintf("moved to dc%d", target), time.Since(start))
-		case "auth.loginTokenSuccess":
+		case mask.AuthLoginTokenSuccess.String():
 			authorization, _ := value.Value().Fields["authorization"].(tl.Dynamic)
 			user, _ := authorization.Fields["user"].(tl.Dynamic)
 			userID, _ := user.Fields["id"].(int64)
@@ -4186,7 +4187,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		return tok
 	}
 	exportOnce := func() (tl.Dynamic, error) {
-		res, err := connection.Invoke(ctx, "auth.exportLoginToken", client.Params{
+		res, err := connection.Invoke(ctx, mask.AuthExportLoginToken.String(), client.Params{
 			"api_id":     int32(apiID),
 			"api_hash":   apiHash,
 			"except_ids": []any{},
@@ -4202,7 +4203,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		rep.add(step, "exportToken", fail, errDetail(err), time.Since(start))
 		return
 	}
-	if exported.Name != "auth.loginToken" {
+	if exported.Name != mask.AuthLoginToken.String() {
 		rep.add(step, "exportToken", fail, "unexpected first result "+exported.Name, time.Since(start))
 		return
 	}
@@ -4212,7 +4213,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		return
 	}
 
-	accepted, err := srcConn.Invoke(ctx, "auth.acceptLoginToken", client.Params{"token": token})
+	accepted, err := srcConn.Invoke(ctx, mask.AuthAcceptLoginToken.String(), client.Params{"token": token})
 	if err != nil {
 		rep.add(step, "acceptToken", fail, errDetail(err), time.Since(start))
 		return
@@ -4225,7 +4226,7 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 		if !hasState {
 			salt, offset = config.ServerSalt, config.TimeOffset
 		}
-		selfRes, err := connection.Invoke(ctx, "users.getUsers", client.Params{
+		selfRes, err := connection.Invoke(ctx, mask.UsersGetUsers.String(), client.Params{
 			"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 		})
 		userID := int64(0)
@@ -4285,10 +4286,10 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 			return
 		}
 		switch exported.Name {
-		case "auth.loginTokenSuccess":
+		case mask.AuthLoginTokenSuccess.String():
 			_ = save()
 			return
-		case "auth.loginTokenMigrateTo":
+		case mask.AuthLoginTokenMigrateTo.String():
 			target, _ := exported.Fields["dc_id"].(int32)
 			endpoint, ok := dcEndpoint(productionDCs, target)
 			if !ok {
@@ -4309,19 +4310,19 @@ func runLoginQRAccept(ctx context.Context, rep *report, live bool, loginVault, u
 				return
 			}
 			token = tokenOf(exported)
-			res, err := connection.Invoke(ctx, "auth.importLoginToken", client.Params{"token": token})
+			res, err := connection.Invoke(ctx, mask.AuthImportLoginToken.String(), client.Params{"token": token})
 			if err != nil {
 				rep.add(step, "importToken", fail, errDetail(err), time.Since(start))
 				return
 			}
-			if res.Value().Name == "auth.loginTokenSuccess" {
+			if res.Value().Name == mask.AuthLoginTokenSuccess.String() {
 				rep.add(step, "migrate", pass, fmt.Sprintf("moved to dc%d and token imported", target), time.Since(start))
 				_ = save()
 				return
 			}
 			rep.add(step, "migrate", fail, "import returned "+res.Value().Name, time.Since(start))
 			return
-		case "auth.loginToken":
+		case mask.AuthLoginToken.String():
 			// token still pending; poll shortly
 			select {
 			case <-ctx.Done():
@@ -4430,7 +4431,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		rep.add(step, "test-dial", fail, errDetail(err), time.Since(start))
 		return
 	}
-	selfValue, err := testConn.Invoke(ctx, "users.getUsers", client.Params{
+	selfValue, err := testConn.Invoke(ctx, mask.UsersGetUsers.String(), client.Params{
 		"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 	})
 	if err != nil {
@@ -4467,7 +4468,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		rep.add(step, "fingerprint", fail, "refusing to revoke: no recorded fingerprint of the test session (refusing) — nothing done", time.Since(start))
 		return
 	}
-	srcAuths, err := srcConn.Invoke(ctx, "account.getAuthorizations", client.Params{})
+	srcAuths, err := srcConn.Invoke(ctx, mask.AccountGetAuthorizations.String(), client.Params{})
 	if err != nil {
 		_ = srcConn.Close()
 		rep.add(step, "source-authorizations", fail, errDetail(err), time.Since(start))
@@ -4484,7 +4485,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		return
 	}
 	rep.add(step, "source-authorizations", pass, "test authorization located by full fingerprint", time.Since(start))
-	resetValue, err := srcConn.Invoke(ctx, "account.resetAuthorization", client.Params{"hash": candidates[0]})
+	resetValue, err := srcConn.Invoke(ctx, mask.AccountResetAuthorization.String(), client.Params{"hash": candidates[0]})
 	_ = resetValue
 	_ = srcConn.Close()
 	if err != nil {
@@ -4497,7 +4498,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 	if verifyErr != nil {
 		rep.add(step, "test-revoked", pass, "test session no longer dials: "+errDetail(verifyErr), time.Since(start))
 	} else {
-		_, verifyErr = verifyConn.Invoke(ctx, "updates.getState", client.Params{})
+		_, verifyErr = verifyConn.Invoke(ctx, mask.UpdatesGetState.String(), client.Params{})
 		_ = verifyConn.Close()
 		if verifyErr != nil {
 			rep.add(step, "test-revoked", pass, "test session getState rejected: "+errDetail(verifyErr), time.Since(start))
@@ -4511,7 +4512,7 @@ func runU2Reset(ctx context.Context, rep *report, live bool, loginVault, userVau
 		rep.add(step, "source-alive", fail, errDetail(sourceErr), time.Since(start))
 		return
 	}
-	_, sourceErr = sourceConn.Invoke(ctx, "updates.getState", client.Params{})
+	_, sourceErr = sourceConn.Invoke(ctx, mask.UpdatesGetState.String(), client.Params{})
 	_ = sourceConn.Close()
 	if sourceErr != nil {
 		rep.add(step, "source-alive", fail, errDetail(sourceErr), time.Since(start))
@@ -4570,7 +4571,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	}
 	rep.add("U1", "connect", pass, "auth key restored, no handshake", time.Since(start))
 
-	selfValue, err := conn.Invoke(ctx, "users.getUsers", client.Params{
+	selfValue, err := conn.Invoke(ctx, mask.UsersGetUsers.String(), client.Params{
 		"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 	})
 	if err != nil {
@@ -4592,7 +4593,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	}
 	rep.add("U1", "getSelf", pass, "authorized user resolved (dynamic invoke)", time.Since(start))
 
-	configValue, err := conn.Invoke(ctx, "help.getConfig", client.Params{})
+	configValue, err := conn.Invoke(ctx, mask.HelpGetConfig.String(), client.Params{})
 	if err != nil {
 		_ = conn.Close()
 		rep.add("U1", "getConfig", fail, errDetail(err), time.Since(start))
@@ -4604,7 +4605,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	}
 	rep.add("U1", "getConfig", pass, fmt.Sprintf("name=%s dc_options=%d", configValue.Value().Name, dcCount), time.Since(start))
 
-	stateValue, err := conn.Invoke(ctx, "updates.getState", client.Params{})
+	stateValue, err := conn.Invoke(ctx, mask.UpdatesGetState.String(), client.Params{})
 	if err != nil {
 		_ = conn.Close()
 		rep.add("U1", "getState", fail, errDetail(err), time.Since(start))
@@ -4647,7 +4648,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		rep.add("U1", "reconnect", fail, fmt.Sprintf("handshake delta=%d want0", delta), time.Since(start))
 		return
 	}
-	if _, err := conn.Invoke(ctx, "users.getUsers", client.Params{
+	if _, err := conn.Invoke(ctx, mask.UsersGetUsers.String(), client.Params{
 		"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 	}); err != nil {
 		rep.add("U1", "reconnect", fail, errDetail(err), time.Since(start))
@@ -4656,7 +4657,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	rep.add("U1", "reconnect", pass, "redial ok, no handshake", time.Since(start))
 
 	start = time.Now()
-	difference, err := conn.Invoke(ctx, "updates.getDifference", client.Params{
+	difference, err := conn.Invoke(ctx, mask.UpdatesGetDifference.String(), client.Params{
 		"pts":  pts,
 		"date": date,
 		"qts":  qts,
@@ -4673,7 +4674,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		return
 	}
 	start = time.Now()
-	dialogsValue, dialogsErr := conn.Invoke(ctx, "messages.getDialogs", client.Params{
+	dialogsValue, dialogsErr := conn.Invoke(ctx, mask.MessagesGetDialogs.String(), client.Params{
 		"offset_date": int32(0),
 		"offset_id":   int32(0),
 		"offset_peer": tl.Dynamic{Name: "inputPeerEmpty", Fields: map[string]any{}},
@@ -4738,7 +4739,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 		return
 	}
 	messageID, _ := dynInt64(message.Fields["id"])
-	rep.add("U1", "send", pass, "messages.sendMessage ok", time.Since(start))
+	rep.add("U1", "send", pass, mask.MessagesSendMessage.String()+" ok", time.Since(start))
 
 	start = time.Now()
 	edited := "gtg-live U1 probe edited"
@@ -4746,10 +4747,10 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	if _, editErr := conn.Call(ctx, edit); editErr != nil {
 		rep.add("U1", "edit", fail, errDetail(editErr), time.Since(start))
 	} else {
-		rep.add("U1", "edit", pass, "messages.editMessage ok", time.Since(start))
+		rep.add("U1", "edit", pass, mask.MessagesEditMessage.String()+" ok", time.Since(start))
 	}
 
-	stateValue2, stateErr := conn.Invoke(ctx, "updates.getState", client.Params{})
+	stateValue2, stateErr := conn.Invoke(ctx, mask.UpdatesGetState.String(), client.Params{})
 	echoPTS, echoQTS, echoDate := int32(pts), int32(qts), int32(date)
 	if stateErr == nil {
 		if p, q, d, _, ok := updateStateFields(stateValue2.Value()); ok {
@@ -4760,7 +4761,7 @@ func runU1(ctx context.Context, rep *report, live bool, userVault string) {
 	echoStart := time.Now()
 	echoFound := false
 	for time.Now().Before(echoDeadline) {
-		diffValue, diffErr := conn.Invoke(ctx, "updates.getDifference", client.Params{
+		diffValue, diffErr := conn.Invoke(ctx, mask.UpdatesGetDifference.String(), client.Params{
 			"pts":  echoPTS,
 			"date": echoDate,
 			"qts":  echoQTS,
@@ -5218,7 +5219,7 @@ func runPY1Export(ctx context.Context, rep *report, live bool, userVaultPath, ou
 		rep.add(step, "dial", fail, errDetail(err), time.Since(start))
 		return
 	}
-	selfValue, getSelfErr := connection.Invoke(ctx, "users.getUsers", client.Params{
+	selfValue, getSelfErr := connection.Invoke(ctx, mask.UsersGetUsers.String(), client.Params{
 		"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 	})
 	userID := int64(0)

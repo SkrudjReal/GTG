@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"github.com/i-execute/GTG/internal/mask"
 	"math"
 	"strings"
 
@@ -43,7 +44,7 @@ func (x *Client) GetMe(ctx context.Context) (tl.Dynamic, error) {
 		return tl.Dynamic{}, ErrAPI
 	}
 	return x.invoke.Call(ctx, tl.Dynamic{
-		Name: "users.getUsers",
+		Name: mask.UsersGetUsers.String(),
 		Fields: map[string]any{
 			"id": []any{tl.Dynamic{Name: "inputUserSelf", Fields: map[string]any{}}},
 		},
@@ -89,7 +90,7 @@ func (x *Client) EditMessage(ctx context.Context, id int64, messageID int32, tex
 		return tl.Dynamic{}, ErrAPI
 	}
 	return x.invoke.Call(ctx, tl.Dynamic{
-		Name: "messages.editMessage",
+		Name: mask.MessagesEditMessage.String(),
 		Fields: map[string]any{
 			"peer":    peer,
 			"id":      messageID,
@@ -110,7 +111,7 @@ func (x *Client) DeleteMessages(ctx context.Context, revoke bool, messageIDs ...
 	if revoke {
 		fields["revoke"] = true
 	}
-	return x.invoke.Call(ctx, tl.Dynamic{Name: "messages.deleteMessages", Fields: fields})
+	return x.invoke.Call(ctx, tl.Dynamic{Name: mask.MessagesDeleteMessages.String(), Fields: fields})
 }
 
 func (x *Client) ResolveUsername(ctx context.Context, username string) (tl.Dynamic, error) {
@@ -118,7 +119,7 @@ func (x *Client) ResolveUsername(ctx context.Context, username string) (tl.Dynam
 		return tl.Dynamic{}, ErrAPI
 	}
 	value, err := x.invoke.Call(ctx, tl.Dynamic{
-		Name:   "contacts.resolveUsername",
+		Name:   mask.ContactsResolveUsername.String(),
 		Fields: map[string]any{"flags": int32(0), "username": username},
 	})
 	if err != nil {
@@ -139,7 +140,7 @@ func (x *Client) SavedHistory(ctx context.Context, offsetID, limit int) (tl.Dyna
 		return tl.Dynamic{}, ErrAPI
 	}
 	return x.invoke.Call(ctx, tl.Dynamic{
-		Name: "messages.getHistory",
+		Name: mask.MessagesGetHistory.String(),
 		Fields: map[string]any{
 			"peer":        tl.Dynamic{Name: "inputPeerSelf", Fields: map[string]any{}},
 			"offset_id":   int32(offsetID),
@@ -158,7 +159,7 @@ func (x *Client) Dialogs(ctx context.Context, limit int) (tl.Dynamic, error) {
 		return tl.Dynamic{}, ErrAPI
 	}
 	return x.invoke.Call(ctx, tl.Dynamic{
-		Name: "messages.getDialogs",
+		Name: mask.MessagesGetDialogs.String(),
 		Fields: map[string]any{
 			"flags":       int32(0),
 			"offset_date": int32(0),
@@ -181,7 +182,7 @@ func (x *Client) send(ctx context.Context, peer tl.Dynamic, text string) (tl.Dyn
 	randomID := int64(binary.LittleEndian.Uint64(raw[:]))
 	clear(raw[:])
 	return x.invoke.Call(ctx, tl.Dynamic{
-		Name: "messages.sendMessage",
+		Name: mask.MessagesSendMessage.String(),
 		Fields: map[string]any{
 			"flags":     int32(0),
 			"peer":      peer,

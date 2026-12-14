@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"github.com/i-execute/GTG/internal/mask"
 	"net"
 	"strconv"
 	"sync"
@@ -126,9 +127,9 @@ func DCMapResolver(dcs []session.DC, transport Transport, testDC bool) DCResolve
 func healLegacyProductionDCs(dcs []session.DC) []session.DC {
 	dc3Idx, dc4Idx := -1, -1
 	for i, dc := range dcs {
-		if dc.ID == 3 && dc.Address == "149.154.167.91" {
+		if dc.ID == 3 && dc.Address == mask.IP14915416791.String() {
 			dc3Idx = i
-		} else if dc.ID == 4 && dc.Address == "149.154.175.100" {
+		} else if dc.ID == 4 && dc.Address == mask.IP149154175100.String() {
 			dc4Idx = i
 		}
 	}
@@ -136,7 +137,7 @@ func healLegacyProductionDCs(dcs []session.DC) []session.DC {
 		return dcs
 	}
 	fixed := append([]session.DC(nil), dcs...)
-	fixed[dc3Idx].Address = "149.154.175.100"
-	fixed[dc4Idx].Address = "149.154.167.91"
+	fixed[dc3Idx].Address = mask.IP149154175100.String()
+	fixed[dc4Idx].Address = mask.IP14915416791.String()
 	return fixed
 }

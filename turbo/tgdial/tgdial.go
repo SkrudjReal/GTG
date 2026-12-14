@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"github.com/i-execute/GTG/internal/mask"
 	"net"
 	"strconv"
 
@@ -70,7 +71,7 @@ func (d *Dialer) ResolveFileDC(ctx context.Context) (int32, error) {
 	if fileID < 0 {
 		fileID = -fileID
 	}
-	_, err := d.source.InvokeObject(ctx, "upload.saveFilePart", map[string]tlpack.Value{
+	_, err := d.source.InvokeObject(ctx, mask.UploadSaveFilePart.String(), map[string]tlpack.Value{
 		"file_id":   tlpack.VInt64(fileID),
 		"file_part": tlpack.VInt32(0),
 		"bytes":     tlpack.VBytes([]byte{0}),
@@ -86,7 +87,7 @@ func (d *Dialer) ResolveFileDC(ctx context.Context) (int32, error) {
 }
 
 func (d *Dialer) exportFor(ctx context.Context, source *client.Client, dc int32) (int64, []byte, error) {
-	exported, err := callObj(ctx, source, "auth.exportAuthorization", map[string]tlpack.Value{"dc_id": tlpack.VInt32(dc)})
+	exported, err := callObj(ctx, source, mask.AuthExportAuthorization.String(), map[string]tlpack.Value{"dc_id": tlpack.VInt32(dc)})
 	if err != nil {
 		return 0, nil, err
 	}
@@ -135,7 +136,7 @@ func (d *Dialer) ensureBridge(ctx context.Context, home int32) error {
 	if err != nil {
 		return err
 	}
-	_, err = connection.InvokeObject(ctx, "auth.importBotAuthorization", map[string]tlpack.Value{
+	_, err = connection.InvokeObject(ctx, mask.AuthImportBotAuthorization.String(), map[string]tlpack.Value{
 		"flags":          tlpack.VInt32(0),
 		"api_id":         tlpack.VInt32(int32(d.apiID)),
 		"api_hash":       tlpack.VString(string(d.apiHash)),
@@ -199,7 +200,7 @@ func (d *Dialer) openLane(ctx context.Context, dc int32, endpoint string, authKe
 		return nil, err
 	}
 	if exportBytes != nil {
-		_, err = connection.InvokeObject(ctx, "auth.importAuthorization", map[string]tlpack.Value{
+		_, err = connection.InvokeObject(ctx, mask.AuthImportAuthorization.String(), map[string]tlpack.Value{
 			"id":    tlpack.VInt64(exportID),
 			"bytes": tlpack.VBytes(exportBytes),
 		})
@@ -222,9 +223,9 @@ func (c *fileClient) SavePart(ctx context.Context, fileID int64, part int32, dat
 		"file_part": tlpack.VInt32(part),
 		"bytes":     tlpack.VBytes(data),
 	}
-	name := "upload.saveFilePart"
+	name := mask.UploadSaveFilePart.String()
 	if c.options.BigFile {
-		name = "upload.saveBigFilePart"
+		name = mask.UploadSaveBigFilePart.String()
 		fields["file_total_parts"] = tlpack.VInt32(c.options.TotalPart)
 	}
 	_, err := c.connection.InvokeObject(ctx, name, fields)
@@ -240,7 +241,7 @@ func (c *fileClient) ReadPart(ctx context.Context, ref []byte, offset int64, lim
 	if err != nil {
 		return nil, err
 	}
-	result, err := callObj(ctx, c.connection, "upload.getFile", map[string]tlpack.Value{
+	result, err := callObj(ctx, c.connection, mask.UploadGetFile.String(), map[string]tlpack.Value{
 		"location": tlpack.VObject(location),
 		"offset":   tlpack.VInt64(offset),
 		"limit":    tlpack.VInt32(limit),

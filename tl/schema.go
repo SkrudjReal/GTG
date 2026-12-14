@@ -81,6 +81,17 @@ type Schema struct {
 	declarations  []Declaration
 }
 
+func (s *Schema) Names() []string {
+	if s == nil {
+		return nil
+	}
+	out := make([]string, 0, len(s.declarations))
+	for _, d := range s.declarations {
+		out = append(out, d.Name)
+	}
+	return out
+}
+
 func Build(input []Declaration) (*Schema, error) {
 	if len(input) == 0 {
 		return nil, ErrSchema

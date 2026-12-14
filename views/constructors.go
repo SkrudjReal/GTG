@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"github.com/i-execute/GTG/internal/mask"
 
 	"github.com/i-execute/GTG/schema"
 	"github.com/i-execute/GTG/tlpack"
@@ -82,11 +83,11 @@ func InputChannel(reg *tlpack.Registry, channelID, accessHash int64) (*tlpack.Ob
 // --- Core session / initialization RPCs ---
 
 func HelpGetConfig(reg *tlpack.Registry) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("help.getConfig", nil)
+	return resolveReg(reg).Build(mask.HelpGetConfig.String(), nil)
 }
 
 func InitConnection(reg *tlpack.Registry, apiID int32, deviceModel, systemVersion, appVersion, langCode string, query *tlpack.Object) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("initConnection", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.InitConnection.String(), map[string]tlpack.Value{
 		"api_id":           tlpack.VInt32(apiID),
 		"device_model":     tlpack.VString(deviceModel),
 		"system_version":   tlpack.VString(systemVersion),
@@ -99,7 +100,7 @@ func InitConnection(reg *tlpack.Registry, apiID int32, deviceModel, systemVersio
 }
 
 func InvokeWithLayer(reg *tlpack.Registry, layer int32, query *tlpack.Object) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("invokeWithLayer", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.InvokeWithLayer.String(), map[string]tlpack.Value{
 		"layer": tlpack.VInt32(layer),
 		"query": tlpack.VObject(query),
 	})
@@ -110,13 +111,13 @@ func UsersGetUsers(reg *tlpack.Registry, ids ...*tlpack.Object) (*tlpack.Object,
 	for i, id := range ids {
 		items[i] = tlpack.VObject(id)
 	}
-	return resolveReg(reg).Build("users.getUsers", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UsersGetUsers.String(), map[string]tlpack.Value{
 		"id": tlpack.VList(items),
 	})
 }
 
 func UsersGetFullUser(reg *tlpack.Registry, id *tlpack.Object) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("users.getFullUser", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UsersGetFullUser.String(), map[string]tlpack.Value{
 		"id": tlpack.VObject(id),
 	})
 }
@@ -124,7 +125,7 @@ func UsersGetFullUser(reg *tlpack.Registry, id *tlpack.Object) (*tlpack.Object, 
 // --- Auth & Login RPCs ---
 
 func AuthImportBotAuthorization(reg *tlpack.Registry, apiID int32, apiHash, botToken string) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.importBotAuthorization", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthImportBotAuthorization.String(), map[string]tlpack.Value{
 		"flags":          tlpack.VInt32(0),
 		"api_id":         tlpack.VInt32(apiID),
 		"api_hash":       tlpack.VString(apiHash),
@@ -142,7 +143,7 @@ func AuthSendCode(reg *tlpack.Registry, phone string, apiID int32, apiHash strin
 	if err != nil {
 		return nil, err
 	}
-	return r.Build("auth.sendCode", map[string]tlpack.Value{
+	return r.Build(mask.AuthSendCode.String(), map[string]tlpack.Value{
 		"phone_number": tlpack.VString(phone),
 		"api_id":       tlpack.VInt32(apiID),
 		"api_hash":     tlpack.VString(apiHash),
@@ -151,7 +152,7 @@ func AuthSendCode(reg *tlpack.Registry, phone string, apiID int32, apiHash strin
 }
 
 func AuthSignIn(reg *tlpack.Registry, phone, codeHash, code string) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.signIn", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthSignIn.String(), map[string]tlpack.Value{
 		"phone_number":    tlpack.VString(phone),
 		"phone_code_hash": tlpack.VString(codeHash),
 		"phone_code":      tlpack.VString(code),
@@ -159,7 +160,7 @@ func AuthSignIn(reg *tlpack.Registry, phone, codeHash, code string) (*tlpack.Obj
 }
 
 func AuthSignUp(reg *tlpack.Registry, phone, codeHash, firstName, lastName string) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.signUp", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthSignUp.String(), map[string]tlpack.Value{
 		"phone_number":    tlpack.VString(phone),
 		"phone_code_hash": tlpack.VString(codeHash),
 		"first_name":      tlpack.VString(firstName),
@@ -168,7 +169,7 @@ func AuthSignUp(reg *tlpack.Registry, phone, codeHash, firstName, lastName strin
 }
 
 func AccountGetPassword(reg *tlpack.Registry) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("account.getPassword", nil)
+	return resolveReg(reg).Build(mask.AccountGetPassword.String(), nil)
 }
 
 func InputCheckPasswordSRP(reg *tlpack.Registry, srpID int64, a, m1 []byte) (*tlpack.Object, error) {
@@ -180,7 +181,7 @@ func InputCheckPasswordSRP(reg *tlpack.Registry, srpID int64, a, m1 []byte) (*tl
 }
 
 func AuthCheckPassword(reg *tlpack.Registry, srp *tlpack.Object) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.checkPassword", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthCheckPassword.String(), map[string]tlpack.Value{
 		"password": tlpack.VObject(srp),
 	})
 }
@@ -190,7 +191,7 @@ func AuthExportLoginToken(reg *tlpack.Registry, apiID int32, apiHash string, exc
 	for i, id := range exceptIDs {
 		ids[i] = tlpack.VInt64(id)
 	}
-	return resolveReg(reg).Build("auth.exportLoginToken", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthExportLoginToken.String(), map[string]tlpack.Value{
 		"api_id":     tlpack.VInt32(apiID),
 		"api_hash":   tlpack.VString(apiHash),
 		"except_ids": tlpack.VList(ids),
@@ -198,32 +199,32 @@ func AuthExportLoginToken(reg *tlpack.Registry, apiID int32, apiHash string, exc
 }
 
 func AuthImportLoginToken(reg *tlpack.Registry, token []byte) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.importLoginToken", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthImportLoginToken.String(), map[string]tlpack.Value{
 		"token": tlpack.VBytes(token),
 	})
 }
 
 func AuthAcceptLoginToken(reg *tlpack.Registry, token []byte) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.acceptLoginToken", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthAcceptLoginToken.String(), map[string]tlpack.Value{
 		"token": tlpack.VBytes(token),
 	})
 }
 
 func AuthExportAuthorization(reg *tlpack.Registry, dcID int32) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.exportAuthorization", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthExportAuthorization.String(), map[string]tlpack.Value{
 		"dc_id": tlpack.VInt32(dcID),
 	})
 }
 
 func AuthImportAuthorization(reg *tlpack.Registry, id int64, data []byte) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.importAuthorization", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.AuthImportAuthorization.String(), map[string]tlpack.Value{
 		"id":    tlpack.VInt64(id),
 		"bytes": tlpack.VBytes(data),
 	})
 }
 
 func AuthLogOut(reg *tlpack.Registry) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("auth.logOut", nil)
+	return resolveReg(reg).Build(mask.AuthLogOut.String(), nil)
 }
 
 // --- Messaging & Contacts RPCs ---
@@ -262,7 +263,7 @@ func MessagesSendMessage(reg *tlpack.Registry, peer *tlpack.Object, text string,
 	if len(opts.Entities) > 0 {
 		fields["entities"] = tlpack.VList(opts.Entities)
 	}
-	return resolveReg(reg).Build("messages.sendMessage", fields)
+	return resolveReg(reg).Build(mask.MessagesSendMessage.String(), fields)
 }
 
 func MessagesEditMessage(reg *tlpack.Registry, peer *tlpack.Object, msgID int32, text string, entities []tlpack.Value) (*tlpack.Object, error) {
@@ -274,7 +275,7 @@ func MessagesEditMessage(reg *tlpack.Registry, peer *tlpack.Object, msgID int32,
 	if len(entities) > 0 {
 		fields["entities"] = tlpack.VList(entities)
 	}
-	return resolveReg(reg).Build("messages.editMessage", fields)
+	return resolveReg(reg).Build(mask.MessagesEditMessage.String(), fields)
 }
 
 func MessagesDeleteMessages(reg *tlpack.Registry, revoke bool, ids ...int32) (*tlpack.Object, error) {
@@ -288,7 +289,7 @@ func MessagesDeleteMessages(reg *tlpack.Registry, revoke bool, ids ...int32) (*t
 	if revoke {
 		fields["revoke"] = tlpack.VTrue()
 	}
-	return resolveReg(reg).Build("messages.deleteMessages", fields)
+	return resolveReg(reg).Build(mask.MessagesDeleteMessages.String(), fields)
 }
 
 func ChannelsDeleteMessages(reg *tlpack.Registry, channel *tlpack.Object, ids ...int32) (*tlpack.Object, error) {
@@ -296,7 +297,7 @@ func ChannelsDeleteMessages(reg *tlpack.Registry, channel *tlpack.Object, ids ..
 	for i, id := range ids {
 		list[i] = tlpack.VInt32(id)
 	}
-	return resolveReg(reg).Build("channels.deleteMessages", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.ChannelsDeleteMessages.String(), map[string]tlpack.Value{
 		"channel": tlpack.VObject(channel),
 		"id":      tlpack.VList(list),
 	})
@@ -322,11 +323,11 @@ func MessagesForwardMessages(reg *tlpack.Registry, fromPeer, toPeer *tlpack.Obje
 	if dropAuthor {
 		fields["drop_author"] = tlpack.VTrue()
 	}
-	return resolveReg(reg).Build("messages.forwardMessages", fields)
+	return resolveReg(reg).Build(mask.MessagesForwardMessages.String(), fields)
 }
 
 func MessagesGetHistory(reg *tlpack.Registry, peer *tlpack.Object, offsetID, limit int32) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("messages.getHistory", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.MessagesGetHistory.String(), map[string]tlpack.Value{
 		"peer":        tlpack.VObject(peer),
 		"offset_id":   tlpack.VInt32(offsetID),
 		"offset_date": tlpack.VInt32(0),
@@ -344,7 +345,7 @@ func MessagesGetDialogs(reg *tlpack.Registry, limit int32) (*tlpack.Object, erro
 	if err != nil {
 		return nil, err
 	}
-	return r.Build("messages.getDialogs", map[string]tlpack.Value{
+	return r.Build(mask.MessagesGetDialogs.String(), map[string]tlpack.Value{
 		"offset_date": tlpack.VInt32(0),
 		"offset_id":   tlpack.VInt32(0),
 		"offset_peer": tlpack.VObject(empty),
@@ -354,7 +355,7 @@ func MessagesGetDialogs(reg *tlpack.Registry, limit int32) (*tlpack.Object, erro
 }
 
 func ContactsResolveUsername(reg *tlpack.Registry, username string) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("contacts.resolveUsername", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.ContactsResolveUsername.String(), map[string]tlpack.Value{
 		"username": tlpack.VString(username),
 	})
 }
@@ -372,11 +373,11 @@ func InputReplyToMessage(reg *tlpack.Registry, msgID int32, quote string) (*tlpa
 // --- Updates RPCs ---
 
 func UpdatesGetState(reg *tlpack.Registry) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("updates.getState", nil)
+	return resolveReg(reg).Build(mask.UpdatesGetState.String(), nil)
 }
 
 func UpdatesGetDifference(reg *tlpack.Registry, pts, date, qts int32) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("updates.getDifference", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UpdatesGetDifference.String(), map[string]tlpack.Value{
 		"pts":  tlpack.VInt32(pts),
 		"date": tlpack.VInt32(date),
 		"qts":  tlpack.VInt32(qts),
@@ -394,11 +395,11 @@ func UploadGetFile(reg *tlpack.Registry, location *tlpack.Object, offset int64, 
 	if precise {
 		fields["precise"] = tlpack.VTrue()
 	}
-	return resolveReg(reg).Build("upload.getFile", fields)
+	return resolveReg(reg).Build(mask.UploadGetFile.String(), fields)
 }
 
 func UploadSaveFilePart(reg *tlpack.Registry, fileID int64, part int32, data []byte) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("upload.saveFilePart", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UploadSaveFilePart.String(), map[string]tlpack.Value{
 		"file_id":   tlpack.VInt64(fileID),
 		"file_part": tlpack.VInt32(part),
 		"bytes":     tlpack.VBytes(data),
@@ -406,7 +407,7 @@ func UploadSaveFilePart(reg *tlpack.Registry, fileID int64, part int32, data []b
 }
 
 func UploadSaveBigFilePart(reg *tlpack.Registry, fileID int64, part, totalParts int32, data []byte) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("upload.saveBigFilePart", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UploadSaveBigFilePart.String(), map[string]tlpack.Value{
 		"file_id":          tlpack.VInt64(fileID),
 		"file_part":        tlpack.VInt32(part),
 		"file_total_parts": tlpack.VInt32(totalParts),
@@ -522,7 +523,7 @@ func MsgsAllInfo(reg *tlpack.Registry, msgIDs []int64, info string) (*tlpack.Obj
 }
 
 func UploadGetCdnFile(reg *tlpack.Registry, fileToken []byte, offset int64, limit int32) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("upload.getCdnFile", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UploadGetCdnFile.String(), map[string]tlpack.Value{
 		"file_token": tlpack.VBytes(fileToken),
 		"offset":     tlpack.VInt64(offset),
 		"limit":      tlpack.VInt32(limit),
@@ -530,14 +531,14 @@ func UploadGetCdnFile(reg *tlpack.Registry, fileToken []byte, offset int64, limi
 }
 
 func UploadReuploadCdnFile(reg *tlpack.Registry, fileToken, requestToken []byte) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("upload.reuploadCdnFile", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UploadReuploadCdnFile.String(), map[string]tlpack.Value{
 		"file_token":    tlpack.VBytes(fileToken),
 		"request_token": tlpack.VBytes(requestToken),
 	})
 }
 
 func UploadGetCdnFileHashes(reg *tlpack.Registry, fileToken []byte, offset int64) (*tlpack.Object, error) {
-	return resolveReg(reg).Build("upload.getCdnFileHashes", map[string]tlpack.Value{
+	return resolveReg(reg).Build(mask.UploadGetCdnFileHashes.String(), map[string]tlpack.Value{
 		"file_token": tlpack.VBytes(fileToken),
 		"offset":     tlpack.VInt64(offset),
 	})

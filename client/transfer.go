@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/i-execute/GTG/internal/mask"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -511,9 +512,9 @@ func TurboDownload(ctx context.Context, primary *Managed, location *tlpack.Objec
 		} else {
 			uf, ok := views.UploadFileOf(res.Object())
 			if !ok {
-				return nil, fmt.Errorf("%w: unexpected upload.getFile response", ErrTransfer)
+				return nil, fmt.Errorf("%w: unexpected "+mask.UploadGetFile.String()+" response", ErrTransfer)
 			}
-			if uf.Kind() == "upload.fileCdnRedirect" {
+			if uf.Kind() == mask.UploadFileCdnRedirect.String() {
 				return downloadCDN(ctx, primary, uf, size, w, opts)
 			}
 			data, _ := uf.Bytes()
@@ -619,10 +620,10 @@ func TurboDownload(ctx context.Context, primary *Managed, location *tlpack.Objec
 					}
 					uf, ok := views.UploadFileOf(res.Object())
 					if !ok {
-						setErr(fmt.Errorf("%w: unexpected upload.getFile response at offset %d", ErrTransfer, offset))
+						setErr(fmt.Errorf("%w: unexpected "+mask.UploadGetFile.String()+" response at offset %d", ErrTransfer, offset))
 						return
 					}
-					if uf.Kind() == "upload.fileCdnRedirect" {
+					if uf.Kind() == mask.UploadFileCdnRedirect.String() {
 						uCopy := uf
 						cdnRedirect.CompareAndSwap(nil, &uCopy)
 						cancel()
@@ -745,7 +746,7 @@ func downloadCDN(ctx context.Context, primary *Managed, redirect views.UploadFil
 	encKey, okKey := redirect.EncryptionKey()
 	encIV, okIV := redirect.EncryptionIV()
 	if !okDC || cdnDC32 <= 0 || !okTok || len(fileToken) == 0 || !okKey || len(encKey) != 32 || !okIV || len(encIV) != 16 {
-		return nil, fmt.Errorf("%w: malformed upload.fileCdnRedirect", ErrTransfer)
+		return nil, fmt.Errorf("%w: malformed "+mask.UploadFileCdnRedirect.String(), ErrTransfer)
 	}
 	cdnDC := int(cdnDC32)
 	initialHashes, _ := redirect.FileHashes()
@@ -853,10 +854,10 @@ func downloadCDN(ctx context.Context, primary *Managed, redirect views.UploadFil
 						}
 						cf, ok := views.UploadCdnFileOf(res.Object())
 						if !ok {
-							setErr(fmt.Errorf("%w: unexpected upload.getCdnFile response at offset %d", ErrTransfer, offset))
+							setErr(fmt.Errorf("%w: unexpected "+mask.UploadGetCdnFile.String()+" response at offset %d", ErrTransfer, offset))
 							return
 						}
-						if cf.Kind() == "upload.cdnFileReuploadNeeded" {
+						if cf.Kind() == mask.UploadCdnFileReuploadNeeded.String() {
 							if retry == maxCDNReuploadRetries {
 								setErr(fmt.Errorf("%w: CDN reupload retry limit exceeded at offset %d", ErrTransfer, offset))
 								return

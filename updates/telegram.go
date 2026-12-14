@@ -3,6 +3,7 @@ package updates
 import (
 	"context"
 	"errors"
+	"github.com/i-execute/GTG/internal/mask"
 	"math"
 
 	"github.com/i-execute/GTG/entities"
@@ -24,7 +25,7 @@ func NewTelegramFetcher(caller Caller, cache *entities.Cache) Fetcher {
 			return Difference{}, ErrTelegramDifference
 		}
 		request := tl.Dynamic{
-			Name: "updates.getDifference",
+			Name: mask.UpdatesGetDifference.String(),
 			Fields: map[string]any{
 				"flags": int32(0),
 				"pts":   int32(from.PTS),
@@ -62,19 +63,19 @@ func NewTelegramEngine(state *State, caller Caller, cache *entities.Cache, handl
 
 func telegramDifference(ctx context.Context, caller Caller, value tl.Dynamic, from Snapshot) (Difference, error) {
 	switch value.Name {
-	case "updates.difference":
+	case mask.UpdatesDifference.String():
 		state, ok := snapshot(value.Fields["state"])
 		if !ok {
 			return Difference{}, ErrTelegramDifference
 		}
 		return Difference{Updates: differenceUpdates(value), State: state, Final: true}, nil
-	case "updates.differenceSlice":
+	case mask.UpdatesDifferenceSlice.String():
 		state, ok := snapshot(value.Fields["intermediate_state"])
 		if !ok {
 			return Difference{}, ErrTelegramDifference
 		}
 		return Difference{Updates: differenceUpdates(value), State: state, Final: false}, nil
-	case "updates.differenceEmpty":
+	case mask.UpdatesDifferenceEmpty.String():
 		state := from
 		date, dateOK := telegramInt(value.Fields["date"])
 		sequence, sequenceOK := telegramInt(value.Fields["seq"])
@@ -84,7 +85,7 @@ func telegramDifference(ctx context.Context, caller Caller, value tl.Dynamic, fr
 		state.Date = date
 		state.Seq = sequence
 		return Difference{State: state, Final: true}, nil
-	case "updates.differenceTooLong":
+	case mask.UpdatesDifferenceTooLong.String():
 		return telegramState(ctx, caller)
 	default:
 		return Difference{}, ErrTelegramDifference
@@ -92,7 +93,7 @@ func telegramDifference(ctx context.Context, caller Caller, value tl.Dynamic, fr
 }
 
 func telegramState(ctx context.Context, caller Caller) (Difference, error) {
-	value, err := caller.Call(ctx, tl.Dynamic{Name: "updates.getState", Fields: map[string]any{}})
+	value, err := caller.Call(ctx, tl.Dynamic{Name: mask.UpdatesGetState.String(), Fields: map[string]any{}})
 	if err != nil {
 		return Difference{}, err
 	}
@@ -127,7 +128,7 @@ func updatesField(value any) []tl.Dynamic {
 
 func snapshot(value any) (Snapshot, bool) {
 	dynamic, ok := value.(tl.Dynamic)
-	if !ok || dynamic.Name != "updates.state" {
+	if !ok || dynamic.Name != mask.UpdatesState.String() {
 		return Snapshot{}, false
 	}
 	pts, ptsOK := telegramInt(dynamic.Fields["pts"])

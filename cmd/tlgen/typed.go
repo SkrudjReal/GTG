@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"github.com/i-execute/GTG/internal/mask"
 	"go/format"
 	"os"
 	"path/filepath"
@@ -111,7 +112,7 @@ func typedGroups(declarations []tl.Declaration) []typedGroup {
 
 func isHotDeclaration(declaration tl.Declaration) bool {
 	switch declaration.Name {
-	case "message", "messageService", "updates", "updatesCombined", "updatesTooLong", "updates.difference", "updates.differenceSlice", "updates.differenceEmpty", "updates.differenceTooLong", "messages.messages", "messages.messagesSlice", "messages.channelMessages", "messages.getHistory":
+	case "message", "messageService", "updates", "updatesCombined", "updatesTooLong", mask.UpdatesDifference.String(), mask.UpdatesDifferenceSlice.String(), mask.UpdatesDifferenceEmpty.String(), mask.UpdatesDifferenceTooLong.String(), mask.MessagesMessages.String(), mask.MessagesMessagesSlice.String(), mask.MessagesChannelMessages.String(), mask.MessagesGetHistory.String():
 		return true
 	}
 	return false

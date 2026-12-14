@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"github.com/i-execute/GTG/internal/mask"
 	"io"
 	"math/big"
 	"net"
@@ -941,7 +942,7 @@ func sumContainerSizes(messages [][]byte) int {
 
 func fakeUnwrap(value tl.Dynamic) tl.Dynamic {
 	for index := 0; index < 4; index++ {
-		if value.Name != "invokeWithLayer" && value.Name != "initConnection" {
+		if value.Name != mask.InvokeWithLayer.String() && value.Name != mask.InitConnection.String() {
 			break
 		}
 		query, ok := value.Fields["query"].(tl.Dynamic)
@@ -955,16 +956,16 @@ func fakeUnwrap(value tl.Dynamic) tl.Dynamic {
 
 func fakeDefaultResult(name string) ([]byte, error) {
 	s := tlschema.Builtin()
-	if name == "users.getUsers" {
+	if name == mask.UsersGetUsers.String() {
 		return fakeUserVector(42)
 	}
-	if name == "auth.importBotAuthorization" {
+	if name == mask.AuthImportBotAuthorization.String() {
 		user, err := fakeDynamic(s, "user")
 		if err != nil {
 			return nil, err
 		}
 		user.Fields["id"] = int64(42)
-		authorization, err := fakeDynamic(s, "auth.authorization")
+		authorization, err := fakeDynamic(s, mask.AuthAuthorization.String())
 		if err != nil {
 			return nil, err
 		}

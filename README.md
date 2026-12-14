@@ -94,15 +94,15 @@ runs them all.
 | Turbo lanes: parallel file transfer up to 8 lanes | works, live-verified |
 | Crypto agility: ml-kem-768, x25519, hybrid | works |
 | Vault v3 GTC1 with post-quantum KEM, full SRP 2FA | works |
+| Binary hardening: masked TL literals by default, one-command garble build | works |
 
 Architecture state, capability details and honest limits:
 [docs/architecture.md](docs/architecture.md). Threat model and security
 limits: [docs/security.md](docs/security.md). Benchmark methodology and
-measurements live in the standalone repositories
-[GTG-bench](https://github.com/i-execute/GTG-bench) (AES-256-IGE lab and
-cross-language suite) and
+measurements live in the standalone repository
 [gtg-benchmarks](https://github.com/i-execute/gtg-benchmarks)
-(cross-language Telegram client benchmarks).
+(cross-language Telegram client benchmarks; the former GTG-bench lab is
+merged there and archived).
 
 ## Documentation
 
@@ -114,7 +114,9 @@ cross-language suite) and
 | [docs/crypto-agility.md](docs/crypto-agility.md) | KEM suite and agility |
 | [docs/migration.md](docs/migration.md) | migration notes |
 | [docs/schema.md](docs/schema.md) | dynamic schema and updates |
-| [GTG-bench](https://github.com/i-execute/GTG-bench) | standalone AES-256-IGE lab & benchmark reports |
+| [docs/PHILOSOPHY.md](docs/PHILOSOPHY.md) | why dynamic schema instead of hardcoded constructors |
+| [docs/HARDENING.md](docs/HARDENING.md) | binary hardening: what is protected and what is not |
+| [gtg-benchmarks: archive](https://github.com/i-execute/gtg-benchmarks/tree/main/docs/archive-gtg-bench) | archived GTG-bench lab documents |
 | [gtg-benchmarks](https://github.com/i-execute/gtg-benchmarks) | cross-language Telegram client benchmark suite |
 | [docs/known-issues.md](docs/known-issues.md) | known issues |
 | [docs/limitations.md](docs/limitations.md) | scope limits |

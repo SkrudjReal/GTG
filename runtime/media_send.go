@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"errors"
+	"github.com/i-execute/GTG/internal/mask"
 	"strconv"
 
 	"github.com/i-execute/GTG/tl"
@@ -314,7 +315,7 @@ func SendMediaRequest(peer tl.Dynamic, value *Message, media tl.Dynamic, randomI
 		}
 	}
 	fields["flags"] = flags
-	return tl.Dynamic{Name: "messages.sendMedia", Fields: fields}
+	return tl.Dynamic{Name: mask.MessagesSendMedia.String(), Fields: fields}
 }
 
 func SendMultiMediaRequest(peer tl.Dynamic, messages []Message, randomIDs []int64) tl.Dynamic {
@@ -347,12 +348,12 @@ func SendMultiMediaRequest(peer tl.Dynamic, messages []Message, randomIDs []int6
 			fields["flags"] = int32(1 << 0)
 		}
 	}
-	return tl.Dynamic{Name: "messages.sendMultiMedia", Fields: fields}
+	return tl.Dynamic{Name: mask.MessagesSendMultiMedia.String(), Fields: fields}
 }
 
 func ForwardMessagesRequest(fromPeer, toPeer tl.Dynamic, id int64, randomID int64) tl.Dynamic {
 	return tl.Dynamic{
-		Name: "messages.forwardMessages",
+		Name: mask.MessagesForwardMessages.String(),
 		Fields: map[string]any{
 			"flags":       int32(1 << 11),
 			"drop_author": true,
@@ -366,7 +367,7 @@ func ForwardMessagesRequest(fromPeer, toPeer tl.Dynamic, id int64, randomID int6
 
 func GetMessagesRequest(id int64) tl.Dynamic {
 	return tl.Dynamic{
-		Name:   "messages.getMessages",
+		Name:   mask.MessagesGetMessages.String(),
 		Fields: map[string]any{"id": []any{int32(id)}},
 	}
 }

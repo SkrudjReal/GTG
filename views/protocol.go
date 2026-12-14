@@ -1,6 +1,9 @@
 package views
 
-import "github.com/i-execute/GTG/tlpack"
+import (
+	"github.com/i-execute/GTG/internal/mask"
+	"github.com/i-execute/GTG/tlpack"
+)
 
 // --- Config / DCOption ---
 
@@ -130,7 +133,7 @@ func (l LoginToken) Authorization() (Authorization, bool) {
 type ExportedAuthorization struct{ obj *tlpack.Object }
 
 func ExportedAuthorizationOf(obj *tlpack.Object) (ExportedAuthorization, bool) {
-	if !nameIs(obj, "auth.exportedAuthorization") {
+	if !nameIs(obj, mask.AuthExportedAuthorization.String()) {
 		return ExportedAuthorization{}, false
 	}
 	return ExportedAuthorization{obj: obj}, true
@@ -143,7 +146,7 @@ func (e ExportedAuthorization) Bytes() ([]byte, bool)  { return optBytes(e.obj, 
 type AccountPassword struct{ obj *tlpack.Object }
 
 func AccountPasswordOf(obj *tlpack.Object) (AccountPassword, bool) {
-	if !nameIs(obj, "account.password") {
+	if !nameIs(obj, mask.AccountPassword.String()) {
 		return AccountPassword{}, false
 	}
 	return AccountPassword{obj: obj}, true
@@ -161,7 +164,7 @@ func (p AccountPassword) Hint() (string, bool)        { return optString(p.obj, 
 type UpdatesState struct{ obj *tlpack.Object }
 
 func UpdatesStateOf(obj *tlpack.Object) (UpdatesState, bool) {
-	if !nameIs(obj, "updates.state") {
+	if !nameIs(obj, mask.UpdatesState.String()) {
 		return UpdatesState{}, false
 	}
 	return UpdatesState{obj: obj}, true

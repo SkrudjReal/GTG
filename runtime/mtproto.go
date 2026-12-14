@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"github.com/i-execute/GTG/internal/mask"
 	"strconv"
 	"sync"
 	"time"
@@ -136,7 +137,7 @@ func (x *MTProtoAdapter) Send(ctx context.Context, chatID int64, text FormattedT
 		fields["flags"] = int32(1 << 3)
 		fields["entities"] = ents
 	}
-	_, err := x.caller.Call(ctx, tl.Dynamic{Name: "messages.sendMessage", Fields: fields})
+	_, err := x.caller.Call(ctx, tl.Dynamic{Name: mask.MessagesSendMessage.String(), Fields: fields})
 	return err
 }
 
