@@ -1,7 +1,7 @@
 # Releases
 
 GTG is a Go library. Releases are annotated git tags, consumed with
-`go get github.com/i-execute/GTG@v0.0.1`. The repository ships no
+`go get github.com/i-execute/GTG@v0.0.3`. The repository ships no
 binaries and no binary-release workflow.
 
 ## Cutting a release
